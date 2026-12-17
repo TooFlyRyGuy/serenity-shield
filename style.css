@@ -19,3 +19,11 @@ select{margin-top:6px}summary{border-color:#edaa84;color:#ffd4bc}
 #alert,#rules{font-size:13px;color:#d0e5e2;font-weight:400}
 #signals{margin:10px 0;color:#ffdaab;font-size:14px;overflow-wrap:anywhere}
 #signals button{font-size:13px;padding:6px;margin-top:6px;background:#24464b;color:white}
+
+#jump{background:#ffe2aa;color:#36260e;margin-bottom:12px}
+#review{margin-bottom:18px}#summary{color:#aaf3d7;border-color:#487b72}
+#inbox li{padding:8px 10px;background:#122f36;overflow-wrap:anywhere}
+#inbox button,#clearDone{font-size:13px;margin-top:7px;padding:7px;background:#234851;color:#fff}
+#inbox li[data-done="true"]{border-color:#64838b;color:#abc1c7}
+#inbox li[data-done="false"]{border-color:#ffd29e}
+#inbox p{margin:5px 0}

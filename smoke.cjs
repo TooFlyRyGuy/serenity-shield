@@ -7,17 +7,17 @@ const diff=compare(initial.next,[row('a','C'),row('c','A')]);
 assert.deepEqual([diff.joins,diff.leaves,diff.names],[1,1,1]);
 assert.throws(()=>compare(null,[{}]));
 assert.equal(recent([{time:0}],30000,{}).length,1);
-const dom={},document={getElementById:id=>dom[id]??={dataset:{},append(){},replaceChildren(...items){this.textContent=items.map(i=>i.textContent).join()}},createElement:()=>({})};
+const dom={},document={getElementById:id=>dom[id]??={dataset:{},append(){},replaceChildren(...items){this.textContent=items.map(i=>i.textContent).join()}},createElement:()=>({dataset:{},append(){}})};
 let role='host',rows=[row('1','private')],calls=0,tick;
 const sdk={config:async()=>({runningContext:'inMeeting'}),getUserContext:async()=>({role}),getMeetingParticipants:async()=>{calls++;return {participants:rows}}};
 const run=()=>vm.runInNewContext(fs.readFileSync('check.js','utf8'),{document,window:{zoomSdk:sdk,addEventListener(){}},clearTimeout(){},setTimeout(fn,ms){if(ms===3000)tick=fn}});
 const flush=()=>new Promise(r=>setImmediate(r));
 (async()=>{
  await run();assert.equal(calls,0);dom.action.onclick();await flush();assert.equal(dom.count.textContent,1);
- rows=rows.concat(Array.from({length:5},(_,i)=>row('x'+i,'private')));await tick();assert.match(dom.alert.textContent,/Rapid/);
+ rows=rows.concat(Array.from({length:5},(_,i)=>row('x'+i,'private')));await tick();assert.match(dom.alert.textContent,/Rapid/);assert.equal(dom.jump.hidden,false);
  rows=rows.map(r=>row(r.participantUUID,'other'));await tick();assert.match(dom.alert.textContent,/Frequent/);assert.doesNotMatch(dom.feed.textContent,/private|other/);
  dom.drill.onclick();assert.match(dom.result.textContent,/Simulation only/);
- dom.action.onclick();assert.equal(dom.panel.hidden,true);assert.equal(dom.names.textContent,0);
+ dom.action.onclick();assert.equal(dom.review.hidden,true);assert.equal(dom.panel.hidden,true);assert.equal(dom.names.textContent,0);
  dom.action.onclick();await flush();role='participant';await tick();assert.equal(dom.host.hidden,true);assert.equal(dom.panel.hidden,true);
  await run();assert.equal(dom.host.hidden,true);
  console.log('PASS baseline, changes, invalid IDs, expiry, opt-in, alerts, anonymity, drill, clear, role loss, non-host');
@@ -41,3 +41,16 @@ assert.equal(tracker()(empty,crowd,0,'low').tier,0);
 assert.equal(tracker()(empty,crowd,0,'high').tier,1);
 const other=tracker();other(m('a'),empty,0);assert.equal(other(empty,new Map([['u:b','a']]),1).back,0);
 console.log('PASS severity, co-host, repeated renames, UUID returns, sensitivity and decay');
+
+const q=require('./check.js').reviewQueue();
+const alertEvent={tier:1,flags:['Rapid arrivals (5)'],people:[]};
+const quiet={tier:0,flags:[],people:[]};
+assert(q.update(alertEvent,'10:00'));
+assert(!q.update({...alertEvent,flags:['Rapid arrivals (6)']},'10:01'));
+q.update(quiet,'10:02');assert.equal(q.list().length,1);
+q.list()[0].done=true;q.clear();assert.equal(q.list().length,0);
+for(let i=0;i<10;i++){q.update(alertEvent,i);q.update(quiet,i)}
+assert.equal(q.list().length,8);assert.equal(q.list()[0].stamp,9);
+q.update({tier:1,flags:[],people:[{label:'Guest 1',id:'SECRET',risk:'Caution',reason:'2 renames'}]},11);
+assert(!JSON.stringify(q.list()).includes('SECRET'));
+console.log('PASS alert retention, deduplication, review, limit and privacy');

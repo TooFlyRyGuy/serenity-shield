@@ -58,13 +58,53 @@ function tracker(){
    return {tier,people,flags,back};
  };
 }
-if(typeof document==='undefined') module.exports={compare,recent,tracker,allowed};
+
+function reviewQueue(){
+  let items=[],active=new Set(),seq=0;
+  function update({tier,flags,people},stamp){
+    const reasons=[...flags.map(f=>f.split(' (')[0]),...people.map(p=>p.label+' '+p.risk)];
+    const fresh=reasons.some(r=>!active.has(r));
+    active=new Set(reasons);
+    if(!tier||!fresh)return false;
+    const message=[...flags,...people.map(p=>p.label+' / '+p.reason)].join(' | ');
+    items.unshift({seq:++seq,stamp,tier,message,done:false});
+    items.length=Math.min(items.length,8);
+    return true;
+  }
+  return {update,list:()=>items,clear:()=>{items=items.filter(i=>!i.done)}};
+}
+if(typeof document==='undefined') module.exports={compare,recent,tracker,allowed,reviewQueue};
 else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
   
-  let scan=tracker();
+  
+  let scan=tracker(), queue=reviewQueue();
+  const levels=['Normal','Caution','Warning','Critical'];
+  function renderQueue(){
+    const items=queue.list(), pending=items.filter(i=>!i.done).length;
+    el('review').hidden=!items.length;
+    el('jump').hidden=!pending;
+    write('jump','Review alerts ('+pending+')');
+    write('summary','Alert review / '+pending+' pending');
+    el('clearDone').hidden=pending===items.length;
+    el('inbox').replaceChildren(...items.map(item=>{
+      const li=document.createElement('li');
+      li.dataset.done=String(item.done);
+      li.textContent=levels[item.tier]+' / '+item.stamp+(item.done?' / Reviewed':'');
+      const p=document.createElement('p');
+      p.textContent=item.message;
+      const button=document.createElement('button');
+      button.textContent=item.done?'Reopen':'Mark reviewed';
+      button.onclick=()=>{item.done=!item.done;renderQueue()};
+      li.append(p,button);
+      return li;
+    }));
+  }
+  el('jump').onclick=()=>{el('review').open=true;el('summary').focus();el('review').scrollIntoView({block:'start'})};
+  el('clearDone').onclick=()=>{queue.clear();renderQueue()};
+
   function rules(){
     const [a,b,c]=limits[el('mode').value]||limits.normal;
     write('rules','In 30 seconds: '+a+' arrivals, '+b+' total renames or '+c+' same-ID return(s). Individual alerts start at '+Math.max(2,b-1)+' renames. Changes apply next check.');
@@ -88,7 +128,7 @@ else {
     finally {clearTimeout(id)}
   }
   function reset(title,note,host=false) {
-    scan=tracker(); write("signals",""); write("level",""); generation++; clearTimeout(timer); running=false; previous=null; log=[]; events=[];
+    queue=reviewQueue(); renderQueue(); el("review").open=false; scan=tracker(); write("signals",""); write("level",""); generation++; clearTimeout(timer); running=false; previous=null; log=[]; events=[];
     totals={joins:0,leaves:0,names:0};
     el('panel').hidden=true; el('host').hidden=!host;
     write('state',title); write('note',note); write('alert',''); write('count','-');
@@ -98,9 +138,9 @@ else {
     el('action').disabled=false;
     el('action').onclick=host?start:()=>location.reload();
   }
-  const ready=()=>reset('Dashboard ready','Monitoring is off. Start to compare this room-s participant list every 3 seconds.',true);
+  const ready=()=>reset('Dashboard ready','Monitoring is off. Start to compare the participant list every 3 seconds.',true);
   function start() {
-    running=true; write('state','Checking host access-'); write('note','Reading the initial count.');
+    running=true; write('state','Checking host access...'); write('note','Reading the initial count.');
     write('action','Stop and clear'); el('action').onclick=ready; sample(++generation);
   }
   async function sample(token) {
@@ -123,7 +163,7 @@ else {
         if(events.length)el('feed').replaceChildren(...events.map(t=>{const li=document.createElement('li');li.textContent=t;return li}));
         keys.forEach(k=>write(k,totals[k]+=delta[k]));
         write('count',next.size); el('panel').hidden=false;
-        display(report);
+        display(report); if(queue.update(report,stamp))renderQueue();
         write('state','Monitoring this room'); write('note','Updated '+stamp+' - Totals since start');
       }
       timer=setTimeout(()=>sample(token),3000);
