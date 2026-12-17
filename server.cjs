@@ -24,12 +24,13 @@ function service(env,Socket=WebSocket){
   const auth={protocol_version:1,sequence:0,meeting_uuid:meeting,rtms_stream_id:id,signature:mac(secret,[client,meeting,id].join(','))};
   const fail=()=>{if(active===ctx)stop('Stream unavailable / restart stream')};
   function open(url,signal){
-   const u=new URL(url);
+   const address=String(url).split(',').map(v=>v.trim()).find(v=>v.startsWith('wss://'));
+   const u=new URL(address);
    if(u.protocol!=='wss:'||u.username||u.password||u.port||!u.hostname.endsWith('.zoom.us'))throw Error();
    const ws=new Socket(u.href);ctx.sockets.push(ws);
    ws.onerror=fail;ws.onclose=fail;
    const send=(socket,obj)=>socket.send(JSON.stringify(obj));
-   ws.onopen=()=>{if(active===ctx)send(ws,signal?{...auth,msg_type:3,media_type:16}:{...auth,msg_type:1})};
+   ws.onopen=()=>{if(active===ctx)send(ws,signal?{...auth,msg_type:3,media_type:16}:{...auth,msg_type:1,sequence:1,buffer_data:false})};
    let ready=false;
    ws.onmessage=async e=>{
     try{
@@ -40,7 +41,7 @@ function service(env,Socket=WebSocket){
      if(!ready&&m.msg_type===(signal?4:2)){
       if(m.status_code!==0)return fail();
       ready=true;
-      if(!signal)return open(m.media_server.server_urls.chat,ws);
+      if(!signal)return open(m.media_server.server_urls.chat||m.media_server.server_urls.all,ws);
       send(signal,{msg_type:7,rtms_stream_id:id});state='Public chat connected';return;
      }
      if(signal&&ready&&m.msg_type===18){
@@ -72,7 +73,10 @@ function service(env,Socket=WebSocket){
    if(event==='endpoint.url_validation'&&typeof p?.plainToken==='string')return reply(200,{plainToken:p.plainToken,encryptedToken:mac(token,p.plainToken)});
    if(p?.meeting_uuid===meeting&&typeof p.rtms_stream_id==='string'&&p.rtms_stream_id){
     if(event==='meeting.rtms_started')start(p);
-    if(event==='meeting.rtms_stopped'&&active?.id===p.rtms_stream_id)stop('Stopped / cleared');
+    if(event==='meeting.rtms_stopped'){
+     if(used.size<100)used.add(p.rtms_stream_id);
+     if(active?.id===p.rtms_stream_id)stop('Stopped / cleared');
+    }
    }
    reply(204);
   }catch{reply(400,{})}
@@ -80,4 +84,4 @@ function service(env,Socket=WebSocket){
  app.on('close',()=>stop('Closed'));return app;
 }
 module.exports=service;
-if(require.main===module)service(process.env).listen(Number(process.env.PORT||8787),'127.0.0.1');
+if(require.main===module)service(process.env).listen(Number(process.env.PORT||8787),process.env.BIND_ADDRESS||'127.0.0.1');
