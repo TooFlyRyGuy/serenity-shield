@@ -9,7 +9,7 @@ function verified(encoded,secret){
  d.setAAD(aad);d.setAuthTag(tag);
  const obj=JSON.parse(Buffer.concat([d.update(data),d.final()]));
  const expiry=Number(obj.exp);
- if(!Number.isFinite(expiry)||(expiry<1e11?expiry*1000:expiry)<=Date.now()||obj.typ!=='meeting'||!obj.mid||!obj.uid)throw Error();
+ if(!Number.isFinite(expiry)||(expiry<1e11?expiry*1000:expiry)<=Date.now()||obj.typ!=='meeting'||typeof obj.mid!=='string'||!obj.mid||typeof obj.uid!=='string'||!obj.uid||obj.mid.length>256||obj.uid.length>256)throw Error();
  return obj;
 }
 module.exports=async function(req,res){
@@ -17,14 +17,20 @@ module.exports=async function(req,res){
  const fail=code=>{res.statusCode=code;res.end()};
  if(req.method!=='POST')return fail(405);
  const {ZOOM_CLIENT_SECRET:secret,CHATGUARD_STATUS_URL:url,HOST_KEY:key,CHATGUARD_HOST_IDS:ids}=process.env;
- if(!secret||!url||!key||!ids)return fail(503);
+ if(!secret)return fail(503);
  let ctx;
  try{ctx=verified(req.headers['x-zoom-context'],secret)}catch{return fail(401)}
+ // Pilot only: return the caller's verified identity while the host allowlist is unset.
+ if(!ids && req.headers['x-chatguard-setup']==='1'){
+  res.statusCode=503;res.setHeader('Content-Type','application/json');
+  res.end(JSON.stringify({setup:true,hostId:ctx.uid,meetingUUID:ctx.mid}));return;
+ }
+ if(!url||!key||!ids)return fail(503);
  if(!ids.split(',').map(s=>s.trim()).includes(ctx.uid))return fail(403);
  try{
   if(new URL(url).protocol!=='https:')return fail(503);
   const response=await fetch(url,{headers:{Authorization:'Bearer '+key,'x-room':Buffer.from(ctx.mid).toString('base64url')},redirect:'error',signal:AbortSignal.timeout(2200)});
-  if(!response.ok)return fail(response.status===409?409:502);
+  if(!response.ok)return fail(response.status===409?409:response.status===503?503:502);
   const {count,state,alerts,full}=await response.json();
   res.setHeader('Content-Type','application/json');
   res.end(JSON.stringify({count,state,full,alerts:alerts.slice(0,8).map(({label,at,span,delay})=>({label,at,span,delay}))}));
