@@ -1,0 +1,40 @@
+function detector(key,report) {
+ const seen=new Map(),groups=new Map(),aliases=new Map();
+ let serial=0;
+ function purge(now){
+  for(const [id,t] of seen)if(now-t>60000)seen.delete(id);
+  for(const [id,g] of groups)if(now-g.last>10000)groups.delete(id);
+  for(const [id,a] of aliases)if(now-a.last>60000)aliases.delete(id);
+ }
+ function accept(packet,now=Date.now()){
+  const c=packet?.content,t=c?.timestamp,id=c?.message_id,user=c?.sender?.user_id;
+  if(packet?.msg_type!==18||c?.operation_type!==1||c?.chat_session?.type!==1||
+    !Number.isSafeInteger(t)||t<now-10000||t>now+2000||
+    !Number.isSafeInteger(user)||user<=0||typeof id!=='string'||!id||id.length>256||
+    typeof c.data!=='string'||!c.data.trim()||c.data.length>16384)return 'ignored';
+  purge(now);
+  const mid=key('id'+id);
+  if(seen.has(mid))return 'retry';
+  if(seen.size>=5000)return 'capacity';
+  seen.set(mid,now);
+  const who=key('sender'+user), fingerprint=key(user+'|'+c.data);
+  const g=groups.get(fingerprint)||{times:[],until:-1};
+  g.last=now;groups.set(fingerprint,g);
+  g.times=g.times.filter(x=>x>=now-10000);
+  g.times.push(t);g.times.sort((a,b)=>a-b);
+  const i=g.times.indexOf(t);
+  for(let j=Math.max(0,i-2);j<=Math.min(i,g.times.length-3);j++){
+   const end=g.times[j+2],span=end-g.times[j];
+   if(span>2000||end<=g.until)continue;
+   g.until=end+2000;
+   const a=aliases.get(who)||{label:'Guest '+(++serial)};
+   a.last=now;aliases.set(who,a);
+   report({label:a.label,at:end,span,delay:Math.max(0,now-end)});
+   return 'alert';
+  }
+  return 'accepted';
+ }
+ return {accept,purge};
+}
+
+export default detector;
