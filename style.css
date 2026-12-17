@@ -29,3 +29,17 @@ select{margin-top:6px}summary{border-color:#edaa84;color:#ffd4bc}
 #inbox p{margin:5px 0}
 
 #chat{margin:12px 0}#chat strong{display:block;margin-top:10px;color:#aaf3d7}#chatTest{background:#22484e;color:#b5ffe7;margin:8px 0}header img{border-radius:11px}
+/* Development 06 */
+*{box-sizing:border-box}main{padding:12px;max-width:480px}header{font-size:17px;gap:8px;margin-bottom:10px}header img{width:32px;height:32px}
+main>section{position:relative;margin:0 0 10px;padding:10px;border-radius:14px}main>section>small{position:absolute;right:2px;top:-33px;font-size:10px;letter-spacing:.05em}
+h1{font-size:17px;margin:1px 0 3px}#note{font-size:12px;margin:0 0 9px}
+#overview{background:#0a2429;border-radius:10px;border:1px solid #38786a;padding:10px 12px;margin-bottom:8px}
+#level,#level[data-tier]{font-size:20px;line-height:1.2;margin:0;background:transparent;padding:0;border:0}#level:before{content:'Room · '}
+#alert{margin:4px 0 0;font-size:14px;color:#edf8f6}#overview:has([data-tier='1']){background:#433619;border-color:#ffce60}#overview:has([data-tier='2']){background:#542918;border-color:#ff965c}#overview:has([data-tier='3']){background:#651c2b;border-color:#ff8094}
+button,summary{min-height:44px;padding:10px;font-size:15px}button:focus-visible,summary:focus-visible,select:focus-visible{outline:3px solid white;outline-offset:2px}
+#jump{margin:0 0 9px;background:#ffda7d;font-size:17px;min-height:48px}
+#chat{padding:10px 11px;margin:0;background:#0d282e;border:1px solid #487373;border-radius:10px}#chat h2{font-size:16px;margin:0}#chat strong{margin:3px 0 8px;color:#ffdb96}#chat[data-feed='live'] strong{color:#95efcd}#chat[data-feed='error']{background:#392b19;border-color:#ecad51}
+#chatNote{margin:6px 0 0;font-size:13px}#chat summary{padding:10px 0;background:none;color:#c2dddc;border:none;font-size:14px}
+.grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:9px 0}.grid div{text-align:center;font-size:12px;padding:6px 0}.grid b{font-size:21px}#signals:empty{display:none}
+section:has(#panel:not([hidden]))>#action{background:#17373c;color:#ffcbc6;border:1px solid #c58c86}#emergencyHelp{margin-bottom:10px}#emergencyHelp summary{background:#39262b;border-color:#ed9587;color:#ffd4c9;font-weight:650}
+@media(max-width:310px){.grid{grid-template-columns:1fr 1fr}main>section>small{display:none}}
