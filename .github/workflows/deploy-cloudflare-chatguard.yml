@@ -33,3 +33,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.SERENITY_SHIELD_CLOUDFLARE_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: cb0d64bda9a16acf824a6ecc634f304b
         run: npm run deploy
+      - name: Verify unauthenticated public endpoint fails closed
+        run: |
+          for attempt in 1 2 3; do
+            status=$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" https://serenity-shield-chatguard.funframephoto.workers.dev/status) || status=000
+            case "$status" in
+              401|503) echo "PASS: /status rejected unauthenticated access (HTTP $status)"; exit 0 ;;
+              *) echo "Unexpected HTTP $status (attempt $attempt)"; sleep 3 ;;
+            esac
+          done
+          exit 1
