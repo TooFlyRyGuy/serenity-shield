@@ -170,6 +170,7 @@ function detector(key,report) {
 // Installed inside the existing dashboard scope. Use the existing lifecycle and alert review.
 let chatEpoch=0,chatTimer,chatSeen=new Set(),chatEnabled=false;
 function clearChat(){
+ el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
  el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();
  write('chatState','Off');write('chatToggle','Check public chat feed');
  write('chatNote','Public chat only. Zoom streaming is controlled separately. No message deletion.');
@@ -181,20 +182,26 @@ function chatReport(a,practice=false){
  renderQueue();
  write('chatNote',message+'. Review in Zoom before acting.');
 }
+function feedTone(tone){el('chatState').closest?.('#chat')?.setAttribute('data-feed',tone)}
 async function checkChat(epoch){
+ let failure='Unable to verify Zoom host role';
  if(epoch!==chatEpoch||!running||!chatEnabled)return;
  try{
   if(!allowed((await limit(sdk.getUserContext())).role))return epoch===chatEpoch&&reset('Monitoring off','Host access changed.');
+  failure='Zoom app context unavailable';
   const {context}=await limit(sdk.getAppContext());
   if(epoch!==chatEpoch)return;
   if(!context)throw Error();
+  failure='Could not reach Serenity Shield';
   const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(4500)});
   if(epoch!==chatEpoch)return;
   if(!r.ok){
-   clearChat();write('chatState',({409:'Different test room',503:'Receiver not configured',401:'Zoom context unavailable',403:'Host not authorized'})[r.status]||'Receiver offline');return;
+   clearChat();feedTone('error');write('chatState',({409:'Different test room',503:'Receiver not configured',401:'Zoom context unavailable',403:'Host not authorized'})[r.status]||'Receiver offline');return;
   }
+  failure='Unexpected receiver response';
   const data=await r.json();
   if(epoch!==chatEpoch)return;
+  feedTone(!data.full&&data.state==='Public chat connected'?'live':'waiting');
   write('chatState',data.full?'Partial coverage':data.state+' / '+data.count+' posts');
   const current=new Set();
   for(const a of data.alerts.slice().reverse()){
@@ -203,7 +210,7 @@ async function checkChat(epoch){
   }
   chatSeen=current;
   chatTimer=setTimeout(()=>checkChat(epoch),1500);
- }catch{if(epoch===chatEpoch){clearChat();write('chatState','Feed unavailable. Check Zoom permissions.');}}
+ }catch{if(epoch===chatEpoch){clearChat();feedTone('error');write('chatState',failure);}}
 }
 el('chatToggle').onclick=()=>{
  if(!running||chatEnabled)return clearChat();
@@ -214,7 +221,7 @@ el('chatTest').onclick=()=>{
  const t=Date.now();
  const d=detector(x=>x,a=>chatReport(a,true));
  for(let i=0;i<3;i++)d.accept({msg_type:18,content:{timestamp:t-900+450*i,operation_type:1,chat_session:{type:1},sender:{user_id:1},message_id:'test'+i,data:'practice'}},t);
- write('chatState','Practice only / feed off');
+ feedTone('practice');write('chatState','Practice only / feed off');
 };
 
 function reset(title,note,host=false) { clearChat();
