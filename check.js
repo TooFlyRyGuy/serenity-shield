@@ -193,9 +193,15 @@ async function checkChat(epoch){
   if(epoch!==chatEpoch)return;
   if(!context)throw Error();
   failure='Could not reach Serenity Shield';
-  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(4500)});
+  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-setup':'1'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(4500)});
   if(epoch!==chatEpoch)return;
   if(!r.ok){
+   const setup=r.status===503?await r.json().catch(()=>null):null;
+   if(epoch!==chatEpoch)return;
+   if(setup?.setup===true&&typeof setup.hostId==='string'&&typeof setup.meetingUUID==='string'){
+    clearChat();feedTone('waiting');write('chatState','Private pilot setup / verified');
+    write('chatNote','Development only. Host ID: '+setup.hostId+' | Meeting UUID: '+setup.meetingUUID+' | No chat is being read.');return;
+   }
    clearChat();feedTone('error');write('chatState',({409:'Different test room',503:'Receiver not configured',401:'Zoom context unavailable',403:'Host not authorized'})[r.status]||'Receiver offline');return;
   }
   failure='Unexpected receiver response';
