@@ -1,19 +1,24 @@
-const vm = require("node:vm"), assert = require("node:assert/strict");
-const code = require("node:fs").readFileSync("check.js","utf8");
-require("./vercel.json");
-(async () => {
- for (const [config, expected] of [
-  [null,"SDK unavailable"],
-  [async()=>({runningContext:"inMeeting"}),"Connected in a meeting"],
-  [async()=>({runningContext:"inMainClient"}),"Zoom connected"],
-  [async()=>({}),"Connection unconfirmed"],
-  [async()=>{throw Error()},"Connection unconfirmed"],
-  [()=>new Promise(()=>{}),"Connection unconfirmed"]
- ]) {
-  const elements = {retry:{},status:{dataset:{}},detail:{}};
-  await vm.runInNewContext(code,{window:{zoomSdk:config && {config}},document:{getElementById:id=>elements[id]},setTimeout:fn=>setTimeout(fn,30),clearTimeout});
-  assert.equal(elements.status.textContent,expected);
-  assert.equal(elements.retry.disabled,false);
-  console.log("PASS",expected);
- }
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const {compare,recent}=require('./check.js');
+const row=(id,name)=>({participantUUID:id,screenName:name});
+const initial=compare(null,[row('a','A'),row('b','A')]);
+assert.equal(initial.joins,0);
+const diff=compare(initial.next,[row('a','C'),row('c','A')]);
+assert.deepEqual([diff.joins,diff.leaves,diff.names],[1,1,1]);
+assert.throws(()=>compare(null,[{}]));
+assert.equal(recent([{time:0}],30000,{}).length,1);
+const dom={},document={getElementById:id=>dom[id]??={replaceChildren(...items){this.textContent=items.map(i=>i.textContent).join()}},createElement:()=>({})};
+let role='host',rows=[row('1','private')],calls=0,tick;
+const sdk={config:async()=>({runningContext:'inMeeting'}),getUserContext:async()=>({role}),getMeetingParticipants:async()=>{calls++;return {participants:rows}}};
+const run=()=>vm.runInNewContext(fs.readFileSync('check.js','utf8'),{document,window:{zoomSdk:sdk,addEventListener(){}},clearTimeout(){},setTimeout(fn,ms){if(ms===3000)tick=fn}});
+const flush=()=>new Promise(r=>setImmediate(r));
+(async()=>{
+ await run();assert.equal(calls,0);dom.action.onclick();await flush();assert.equal(dom.count.textContent,1);
+ rows=rows.concat(Array.from({length:5},(_,i)=>row('x'+i,'private')));await tick();assert.match(dom.alert.textContent,/Rapid/);
+ rows=rows.map(r=>row(r.participantUUID,'other'));await tick();assert.match(dom.alert.textContent,/Frequent/);assert.doesNotMatch(dom.feed.textContent,/private|other/);
+ dom.drill.onclick();assert.match(dom.result.textContent,/Simulation only/);
+ dom.action.onclick();assert.equal(dom.panel.hidden,true);assert.equal(dom.names.textContent,0);
+ dom.action.onclick();await flush();role='participant';await tick();assert.equal(dom.host.hidden,true);assert.equal(dom.panel.hidden,true);
+ await run();assert.equal(dom.host.hidden,true);
+ console.log('PASS baseline, changes, invalid IDs, expiry, opt-in, alerts, anonymity, drill, clear, role loss, non-host');
 })();
