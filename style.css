@@ -27,3 +27,5 @@ select{margin-top:6px}summary{border-color:#edaa84;color:#ffd4bc}
 #inbox li[data-done="true"]{border-color:#64838b;color:#abc1c7}
 #inbox li[data-done="false"]{border-color:#ffd29e}
 #inbox p{margin:5px 0}
+
+#chat{margin:12px 0}#chat strong{display:block;margin-top:10px;color:#aaf3d7}#chatTest{background:#22484e;color:#b5ffe7;margin:8px 0}header img{border-radius:11px}

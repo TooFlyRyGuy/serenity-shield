@@ -14,6 +14,7 @@ const run=()=>vm.runInNewContext(fs.readFileSync('check.js','utf8'),{document,wi
 const flush=()=>new Promise(r=>setImmediate(r));
 (async()=>{
  await run();assert.equal(calls,0);dom.action.onclick();await flush();assert.equal(dom.count.textContent,1);
+ dom.chatTest.onclick();assert.match(dom.chatNote.textContent,/Practice.*900 ms/);assert.equal(dom.jump.hidden,false);assert.equal(dom.review.hidden,false);console.log("PASS in-sidebar ChatGuard simulation and alert queue");
  rows=rows.concat(Array.from({length:5},(_,i)=>row('x'+i,'private')));await tick();assert.match(dom.alert.textContent,/Rapid/);assert.equal(dom.jump.hidden,false);
  rows=rows.map(r=>row(r.participantUUID,'other'));await tick();assert.match(dom.alert.textContent,/Frequent/);assert.doesNotMatch(dom.feed.textContent,/private|other/);
  dom.drill.onclick();assert.match(dom.result.textContent,/Simulation only/);

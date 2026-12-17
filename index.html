@@ -1,15 +1,21 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Serenity Shield | Host dashboard</title><link rel="stylesheet" href="style.css">
-<script defer src="https://appssdk.zoom.us/sdk.js"></script><script defer src="check.js"></script></head>
-<body><main><header><svg width="29" viewBox="0 0 36 40" aria-hidden="true"><path d="M18 2L33 8V18Q33 30 18 38Q3 30 3 18V8Z" fill="#95efcd"/><path d="M8 21Q12 15 18 20T28 18" stroke="#123438" stroke-width="3" fill="none"/></svg>Serenity Shield</header>
-<section><small>DEVELOPMENT / 04</small><h1 id="state" role="status">Checking Zoom-</h1>
+<script defer src="https://appssdk.zoom.us/sdk.js"></script><script defer src="check.js"></script><link rel="icon" href="/dove.png"></head>
+<body><main><header><img src="/dove.png" width="40" height="40" alt="">Serenity Shield</header>
+<section><small>DEVELOPMENT / 05</small><h1 id="state" role="status">Checking Zoom…</h1>
 <p id="note">Waiting for a meeting.</p>
 <div hidden id="panel">
+<details open id="chat"><summary>ChatGuard</summary>
+<strong id="chatState" role="status">Off</strong>
+<p id="chatNote" aria-live="polite"></p>
+<button id="chatToggle">Check public chat feed</button>
+<button id="chatTest">Simulate 3 repeated posts</button>
+</details>
 <h2 id="level"></h2><p id="alert" role="status"></p><button id="jump" hidden>Review alerts</button><div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div>
 <div id="signals"></div>
 </div>
-<button id="action" disabled>Connecting-</button></section>
+<button id="action" disabled>Connecting…</button></section>
 <div id="host" hidden>
 
 <details id="review" hidden><summary id="summary">Alert review</summary>
@@ -26,4 +32,4 @@
 <button id="drill">Simulate emergency lockdown</button>
 <p id="result" role="status">Practice only. Meeting controls stay unchanged.</p>
 </div>
-<footer>Activity stays in memory. Returns require the same Zoom UUID. Brief changes between checks may be missed. Stop to clear activity. No chat, audio or video access. No automatic moderation.</footer></main></body></html>
+<footer>Activity stays in memory. Returns require the same Zoom UUID. Brief changes between checks may be missed. Stop to clear activity. Optional public chat alerts. No audio or video. No automatic moderation.</footer></main></body></html>

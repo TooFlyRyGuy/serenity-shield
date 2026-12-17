@@ -71,7 +71,7 @@ function reviewQueue(){
     items.length=Math.min(items.length,8);
     return true;
   }
-  return {update,list:()=>items,clear:()=>{items=items.filter(i=>!i.done)}};
+  return {addChat(message,stamp){items.unshift({seq:++seq,stamp,tier:1,message,done:false});items.length=Math.min(items.length,8)},update,list:()=>items,clear:()=>{items=items.filter(i=>!i.done)}};
 }
 if(typeof document==='undefined') module.exports={compare,recent,tracker,allowed,reviewQueue};
 else {
@@ -127,7 +127,97 @@ else {
     try {return await Promise.race([p,new Promise((_,reject)=>{id=setTimeout(reject,8000)})])}
     finally {clearTimeout(id)}
   }
-  function reset(title,note,host=false) {
+  'use strict';
+// One instance per stream. Store derived keys only.
+function detector(key,report) {
+ const seen=new Map(),groups=new Map(),aliases=new Map();
+ let serial=0;
+ function purge(now){
+  for(const [id,t] of seen)if(now-t>60000)seen.delete(id);
+  for(const [id,g] of groups)if(now-g.last>10000)groups.delete(id);
+  for(const [id,a] of aliases)if(now-a.last>60000)aliases.delete(id);
+ }
+ function accept(packet,now=Date.now()){
+  const c=packet?.content,t=c?.timestamp,id=c?.message_id,user=c?.sender?.user_id;
+  if(packet?.msg_type!==18||c?.operation_type!==1||c?.chat_session?.type!==1||
+    !Number.isSafeInteger(t)||t<now-10000||t>now+2000||
+    !Number.isSafeInteger(user)||user<=0||typeof id!=='string'||!id||id.length>256||
+    typeof c.data!=='string'||!c.data.trim()||c.data.length>16384)return 'ignored';
+  purge(now);
+  const mid=key('id'+id);
+  if(seen.has(mid))return 'retry';
+  if(seen.size>=5000)return 'capacity';
+  seen.set(mid,now);
+  const who=key('sender'+user), fingerprint=key(user+'|'+c.data);
+  const g=groups.get(fingerprint)||{times:[],until:-1};
+  g.last=now;groups.set(fingerprint,g);
+  g.times=g.times.filter(x=>x>=now-10000);
+  g.times.push(t);g.times.sort((a,b)=>a-b);
+  const i=g.times.indexOf(t);
+  for(let j=Math.max(0,i-2);j<=Math.min(i,g.times.length-3);j++){
+   const end=g.times[j+2],span=end-g.times[j];
+   if(span>2000||end<=g.until)continue;
+   g.until=end+2000;
+   const a=aliases.get(who)||{label:'Guest '+(++serial)};
+   a.last=now;aliases.set(who,a);
+   report({label:a.label,at:end,span,delay:Math.max(0,now-end)});
+   return 'alert';
+  }
+  return 'accepted';
+ }
+ return {accept,purge};
+}
+// Installed inside the existing dashboard scope. Use the existing lifecycle and alert review.
+let chatEpoch=0,chatTimer,chatSeen=new Set(),chatEnabled=false;
+function clearChat(){
+ el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();
+ write('chatState','Off');write('chatToggle','Check public chat feed');
+ write('chatNote','Public chat only. Zoom streaming is controlled separately. No message deletion.');
+}
+function chatReport(a,practice=false){
+ const tag=practice?'Practice':'ChatGuard';
+ const message=tag+' / '+a.label+' / 3 identical posts in '+a.span+' ms';
+ queue.addChat(message,new Date(a.at).toLocaleTimeString());
+ renderQueue();
+ write('chatNote',message+'. Review in Zoom before acting.');
+}
+async function checkChat(epoch){
+ if(epoch!==chatEpoch||!running||!chatEnabled)return;
+ try{
+  if(!allowed((await limit(sdk.getUserContext())).role))return epoch===chatEpoch&&reset('Monitoring off','Host access changed.');
+  const {context}=await limit(sdk.getAppContext());
+  if(epoch!==chatEpoch)return;
+  if(!context)throw Error();
+  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(4500)});
+  if(epoch!==chatEpoch)return;
+  if(!r.ok){
+   clearChat();write('chatState',({409:'Different test room',503:'Receiver not configured',401:'Zoom context unavailable',403:'Host not authorized'})[r.status]||'Receiver offline');return;
+  }
+  const data=await r.json();
+  if(epoch!==chatEpoch)return;
+  write('chatState',data.full?'Partial coverage':data.state+' / '+data.count+' posts');
+  const current=new Set();
+  for(const a of data.alerts.slice().reverse()){
+   const id=a.at+'-'+a.label;current.add(id);
+   if(!chatSeen.has(id))chatReport(a);
+  }
+  chatSeen=current;
+  chatTimer=setTimeout(()=>checkChat(epoch),1500);
+ }catch{if(epoch===chatEpoch){clearChat();write('chatState','Feed unavailable. Check Zoom permissions.');}}
+}
+el('chatToggle').onclick=()=>{
+ if(!running||chatEnabled)return clearChat();
+ el('chatTest').disabled=true;chatEnabled=true;write('chatState','Checking feed...');write('chatToggle','Disconnect alerts');checkChat(++chatEpoch);
+};
+el('chatTest').onclick=()=>{
+ if(!running||chatEnabled)return;
+ const t=Date.now();
+ const d=detector(x=>x,a=>chatReport(a,true));
+ for(let i=0;i<3;i++)d.accept({msg_type:18,content:{timestamp:t-900+450*i,operation_type:1,chat_session:{type:1},sender:{user_id:1},message_id:'test'+i,data:'practice'}},t);
+ write('chatState','Practice only / feed off');
+};
+
+function reset(title,note,host=false) { clearChat();
     queue=reviewQueue(); renderQueue(); el("review").open=false; scan=tracker(); write("signals",""); write("level",""); generation++; clearTimeout(timer); running=false; previous=null; log=[]; events=[];
     totals={joins:0,leaves:0,names:0};
     el('panel').hidden=true; el('host').hidden=!host;
@@ -173,7 +263,7 @@ else {
   window.addEventListener('pagehide',()=>reset('Monitoring off','Reopen to reconnect.'));
   (async()=>{
     try {
-      const config=await limit(sdk.config({version:'0.16',capabilities:['getRunningContext','getUserContext','getMeetingParticipants']}));
+      const config=await limit(sdk.config({version:'0.16',capabilities:['getRunningContext','getUserContext','getMeetingParticipants','getAppContext']}));
       if(config.runningContext!=='inMeeting')return reset('Outside a meeting','Open Serenity Shield in a Zoom meeting.');
       if(!allowed((await limit(sdk.getUserContext())).role))return reset('Host or co-host only','The dashboard is available to hosts and co-hosts.');
       ready();
