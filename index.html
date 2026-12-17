@@ -3,20 +3,27 @@
 <title>Serenity Shield | Host dashboard</title><link rel="stylesheet" href="style.css">
 <script defer src="https://appssdk.zoom.us/sdk.js"></script><script defer src="check.js"></script><link rel="icon" href="/dove.png"></head>
 <body><main><header><img src="/dove.png" width="40" height="40" alt="">Serenity Shield</header>
-<section><small>DEVELOPMENT / 05</small><h1 id="state" role="status">Checking Zoom…</h1>
+<section><small>DEVELOPMENT / 06</small><h1 id="state" role="status">Checking Zoom…</h1>
 <p id="note">Waiting for a meeting.</p>
 <div hidden id="panel">
-<details open id="chat"><summary>ChatGuard</summary>
+
+<div id="overview"><h2 id="level"></h2><p id="alert" role="status"></p></div><button id="jump" hidden>Review alerts</button>
+<section id="chat" aria-label="ChatGuard">
+<h2>ChatGuard</h2>
 <strong id="chatState" role="status">Off</strong>
-<p id="chatNote" aria-live="polite"></p>
 <button id="chatToggle">Check public chat feed</button>
-<button id="chatTest">Simulate 3 repeated posts</button>
-</details>
-<h2 id="level"></h2><p id="alert" role="status"></p><button id="jump" hidden>Review alerts</button><div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div>
+<p id="chatNote" aria-live="polite"></p>
+<details><summary>Practice chat alerts</summary><button id="chatTest">Simulate 3 repeated posts</button></details>
+</section>
+<div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div>
 <div id="signals"></div>
 </div>
 <button id="action" disabled>Connecting…</button></section>
 <div id="host" hidden>
+<details id="emergencyHelp"><summary>Emergency controls in Zoom</summary>
+<p>In the meeting toolbar, open <strong>Host tools</strong>. Choose <strong>Lock Meeting</strong> to block new arrivals. To interrupt a disruption, choose <strong>Suspend Participant Activities</strong> and review Zoom's confirmation. This affects everyone.</p>
+<p>Verify the result in Zoom. Restore permissions and unlock entry there when ready.</p>
+</details>
 
 <details id="review" hidden><summary id="summary">Alert review</summary>
 <p>Last 8 alerts on this device. Review activity in Zoom before acting. Marking an alert reviewed only changes this list.</p>
@@ -24,10 +31,7 @@
 <label for="mode">Alert sensitivity</label>
 <select id="mode"><option value="normal">Standard</option><option value="high">High</option><option value="low">Low</option></select>
 <p id="rules"></p>
-<details><summary>Emergency controls in Zoom</summary>
-<p>In the meeting toolbar, open <strong>Host tools</strong>. Choose <strong>Lock Meeting</strong> to block new arrivals. To interrupt a disruption, choose <strong>Suspend Participant Activities</strong> and review Zoom's confirmation. This affects everyone.</p>
-<p>Verify the result in Zoom. Restore permissions and unlock entry there when ready.</p>
-</details>
+
 <h2>Recent activity</h2><ol id="feed"></ol>
 <button id="drill">Simulate emergency lockdown</button>
 <p id="result" role="status">Practice only. Meeting controls stay unchanged.</p>
