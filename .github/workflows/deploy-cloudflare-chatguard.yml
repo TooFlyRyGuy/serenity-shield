@@ -1,0 +1,35 @@
+name: Deploy Serenity Shield ChatGuard Worker
+on:
+  push:
+    branches: [cloudflare-chatguard]
+    paths:
+      - cloudflare/**
+      - .github/workflows/deploy-cloudflare-chatguard.yml
+permissions:
+  contents: read
+concurrency:
+  group: serenity-shield-chatguard-production
+  cancel-in-progress: false
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Wrangler
+        run: npm install --no-audit --no-fund
+      - name: Run ChatGuard mock tests
+        run: npm test
+      - name: Deploy only Serenity Shield ChatGuard
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.SERENITY_SHIELD_CLOUDFLARE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: cb0d64bda9a16acf824a6ecc634f304b
+        run: npm run deploy
