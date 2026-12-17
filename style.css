@@ -11,3 +11,11 @@ button:disabled{opacity:.6}#drill{background:none;border:1px solid #ffcd98;color
 .grid div{background:#0c252b;border-radius:9px;padding:10px;font-size:13px;color:#bbd7d6}
 b{display:block;font:650 24px system-ui;color:white}
 #alert{color:#ffd39d;font-weight:600}ol{list-style:none;padding:0}li{border-left:2px solid #70c7ae;padding-left:10px;margin:8px 0}
+
+select,summary{box-sizing:border-box;background:#143138;color:#eefaf8;padding:11px;border:1px solid #497175;border-radius:10px;width:100%;font:inherit;cursor:pointer}
+select{margin-top:6px}summary{border-color:#edaa84;color:#ffd4bc}
+#level{padding:8px 12px;background:#08252b;color:#95efcd;border-left:4px solid;border-radius:5px;margin:10px 0}
+#level[data-tier="1"]{color:#ffe28e}#level[data-tier="2"]{color:#ffaf6c}#level[data-tier="3"]{background:#451920;color:#ffa7ad}
+#alert,#rules{font-size:13px;color:#d0e5e2;font-weight:400}
+#signals{margin:10px 0;color:#ffdaab;font-size:14px;overflow-wrap:anywhere}
+#signals button{font-size:13px;padding:6px;margin-top:6px;background:#24464b;color:white}

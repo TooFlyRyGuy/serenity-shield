@@ -3,16 +3,24 @@
 <title>Serenity Shield | Host dashboard</title><link rel="stylesheet" href="style.css">
 <script defer src="https://appssdk.zoom.us/sdk.js"></script><script defer src="check.js"></script></head>
 <body><main><header><svg width="29" viewBox="0 0 36 40" aria-hidden="true"><path d="M18 2L33 8V18Q33 30 18 38Q3 30 3 18V8Z" fill="#95efcd"/><path d="M8 21Q12 15 18 20T28 18" stroke="#123438" stroke-width="3" fill="none"/></svg>Serenity Shield</header>
-<section><small>DEVELOPMENT / 02</small><h1 id="state" role="status">Checking Zoom…</h1>
+<section><small>DEVELOPMENT / 03</small><h1 id="state" role="status">Checking Zoom-</h1>
 <p id="note">Waiting for a meeting.</p>
 <div hidden id="panel">
-<div class="grid"><div><b id="count">–</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div>
-<p id="alert" role="alert"></p>
+<h2 id="level"></h2><p id="alert" role="status"></p><div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div>
+<div id="signals"></div>
 </div>
-<button id="action" disabled>Connecting…</button></section>
+<button id="action" disabled>Connecting-</button></section>
 <div id="host" hidden>
+
+<label for="mode">Alert sensitivity</label>
+<select id="mode"><option value="normal">Standard</option><option value="high">High</option><option value="low">Low</option></select>
+<p id="rules"></p>
+<details><summary>Emergency controls in Zoom</summary>
+<p>In the meeting toolbar, open <strong>Host tools</strong>. Choose <strong>Lock Meeting</strong> to block new arrivals. To interrupt a disruption, choose <strong>Suspend Participant Activities</strong> and review Zoom's confirmation. This affects everyone.</p>
+<p>Verify the result in Zoom. Restore permissions and unlock entry there when ready.</p>
+</details>
 <h2>Recent activity</h2><ol id="feed"></ol>
 <button id="drill">Simulate emergency lockdown</button>
 <p id="result" role="status">Practice only. Meeting controls stay unchanged.</p>
 </div>
-<footer>Names and IDs are compared in memory only while monitoring. Stop to clear activity. No chat, audio or video access. No automatic moderation.</footer></main></body></html>
+<footer>Activity stays in memory. Returns require the same Zoom UUID. Brief changes between checks may be missed. Stop to clear activity. No chat, audio or video access. No automatic moderation.</footer></main></body></html>
