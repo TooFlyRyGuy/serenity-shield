@@ -47,7 +47,7 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  return {el,calls,sdkCalls,deferred,audioCalls,resize,advance(ms){clockOffset+=ms},runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAlerts(v){alerts=v},setMoveError(v){moveError=v},setConfirmMove(v){confirmMove=v},setName(id,name){names.set(id,name)},setExtraRows(v){extraRows=v},hasTimer(ms){return [...timers.values()].some(t=>t.ms===ms)},resolveMove(id){const pending=pendingMoves.get(id);assert(pending,'no pending move '+id);pendingMoves.delete(id);pending.resolve()},rejectMove(id,code){const pending=pendingMoves.get(id);assert(pending);pendingMoves.delete(id);pending.reject({code})}};
 }
 (async()=>{
- const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 19');
+ const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 20');
  assert.equal(host.el('saveEvidence').checked,true);
  assert.equal(host.el('autoRename').checked,true);
  assert.equal(host.el('autoRename').disabled,false,'allow opt-out before pilot starts');
@@ -206,11 +206,11 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  const layout=harness({viewport:350});await flush();
  const children=(h,id,names)=>assert.deepEqual(h.el(id).children,names.map(n=>h.el(n)));
  children(layout,'primaryStack',['panel']);children(layout,'controlStack',['emergencyCard','chat']);children(layout,'detailStack',['roomCard','containmentHistory','incidentLog','settings']);
- assert.equal(layout.el('roomCard').open,false);
- layout.resize(900);children(layout,'primaryStack',['panel','containmentHistory','incidentLog']);children(layout,'controlStack',['emergencyCard','chat','roomCard','settings']);children(layout,'detailStack',[]);
- assert.equal(layout.el('roomCard').open,true);layout.el('roomCard').open=false;
- layout.resize(1200);children(layout,'primaryStack',['panel','containmentHistory','incidentLog']);children(layout,'controlStack',['emergencyCard','chat']);children(layout,'detailStack',['roomCard','settings']);assert.equal(layout.el('roomCard').open,false,'preserve disclosure on wide to wider resize');
- layout.resize(350);children(layout,'primaryStack',['panel']);children(layout,'controlStack',['emergencyCard','chat']);children(layout,'detailStack',['roomCard','containmentHistory','incidentLog','settings']);assert.equal(layout.el('roomCard').open,false);
+ assert.equal(layout.el('roomCard').open,false);assert.equal(layout.el('recentActivity').open,true);
+ layout.resize(900);children(layout,'primaryStack',['panel','roomCard']);children(layout,'controlStack',['emergencyCard','chat','containmentHistory','incidentLog','settings']);children(layout,'detailStack',[]);
+ assert.equal(layout.el('roomCard').open,true);assert.equal(layout.el('recentActivity').open,true);layout.el('roomCard').open=false;layout.el('recentActivity').open=false;
+ layout.resize(1200);children(layout,'primaryStack',['panel','roomCard']);children(layout,'controlStack',['emergencyCard','chat']);children(layout,'detailStack',['containmentHistory','incidentLog','settings']);assert.equal(layout.el('roomCard').open,false,'preserve disclosure on wide to wider resize');assert.equal(layout.el('recentActivity').open,false,'preserve recent activity choice');
+ layout.resize(350);children(layout,'primaryStack',['panel']);children(layout,'controlStack',['emergencyCard','chat']);children(layout,'detailStack',['roomCard','containmentHistory','incidentLog','settings']);assert.equal(layout.el('roomCard').open,false);assert.equal(layout.el('recentActivity').open,false,'preserve recent activity choice even on compact resize');
  console.log('PASS default-on preferences: evidence notice and opt-out, verified rename coverage, preference retention across pilot reconnect.');
  console.log('PASS breakpoint stack membership and compact reading order; existing nodes and wide disclosure state preserved.');
  console.log('PASS containment ledger: verified names/outcomes, separate attempts, deduped confirmed move count, clear/stop retention, host-access loss cleanup.');
@@ -219,5 +219,5 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  console.log('PASS manual selection retained through identity expiry and pilot stop; SDK error code and actual confirmation tested.');
  console.log('PASS chat Caution survives roster polling and clears after review; blocked automation visibly explained.');
  console.log('PASS late mapping with no duplicate alert, cleared/disabled/expired/V1 refusal; automatic spam containment, renamed unique UUID, host/cohost/unknown rejection, partial coverage refusal, preference, evidence opt-in, archive and log across stop, replay refusal');
- console.log('PASS Development 19 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
+ console.log('PASS Development 20 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
 })().catch(e=>{console.error(e);process.exitCode=1});

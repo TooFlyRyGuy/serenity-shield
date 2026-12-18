@@ -44,6 +44,7 @@ async function main(){
  const noOverflow=async()=>assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal overflow');
  await tier('Normal','rgb(11, 32, 38)');
  assert.equal(await page.locator('#roomCard').evaluate(el=>el.open),false);
+ assert.equal(await page.locator('#recentActivity').evaluate(el=>el.open),true);
  assert.equal(await page.locator('#liveCount').textContent(),'1');
  assert.equal(await page.locator('#alertCount').textContent(),'0');
  assert.equal(await page.locator('#containedCount').textContent(),'0');
@@ -67,8 +68,9 @@ async function main(){
    await page.waitForFunction(()=>document.querySelector('#chat').parentElement.id==='controlStack');
    const emergency=await page.locator('.emergency').boundingBox(),chat=await page.locator('#chat').boundingBox();
    assert(Math.abs(chat.y-(emergency.y+emergency.height)-14)<2,'Public chat must sit immediately below emergency, independent of alert height');
-   const alert=await page.locator('#alertCard').boundingBox(),history=await page.locator('#containmentHistory').boundingBox();
-   assert(Math.abs(history.y-(alert.y+alert.height)-14)<2,'Containment history must sit immediately below alert card');
+   const alert=await page.locator('#alertCard').boundingBox(),room=await page.locator('#roomCard').boundingBox();
+   assert(Math.abs(room.y-(alert.y+alert.height)-14)<2,'Room activity must sit immediately below alert card');
+   assert(await page.locator('#recentActivity').evaluate(el=>el.open),'Recent activity starts open');
    await noOverflow();
  }
  await page.setViewportSize({width:350,height:850});

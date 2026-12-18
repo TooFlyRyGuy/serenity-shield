@@ -143,18 +143,20 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('[data-build]').textContent='DEVELOPMENT / 19';
+  document.querySelector('[data-build]').textContent='DEVELOPMENT / 20';
   // Independent vertical stacks: opening an alert/log never delays the next
   // card in the neighboring column. Reparent the same nodes (not copies) at
   // breakpoints, keeping compact focus order and existing disclosure state.
   if(typeof window.matchMedia==='function'){
     const wide=window.matchMedia('(min-width: 720px)'),large=window.matchMedia('(min-width: 1100px)');
     let layoutWidth=-1;
+    // Recent activity starts open and keeps the host's disclosure choice on resize.
+    el('recentActivity').open=true;
     const sync=()=>{
       const next=large.matches?3:wide.matches?2:1;
       if(layoutWidth===next)return;
       if((layoutWidth>1)!==(next>1)||layoutWidth<0){
-        el('roomCard').open=next>1;el('recentActivity').open=next>1;
+        el('roomCard').open=next>1;
       }
       layoutWidth=next;
       const primary=el('primaryStack'),controls=el('controlStack'),details=el('detailStack');
@@ -163,12 +165,12 @@ else {
         controls.append(el('emergencyCard'),el('chat'));
         details.append(el('roomCard'),el('containmentHistory'),el('incidentLog'),el('settings'));
       }else if(next===2){
-        primary.append(el('panel'),el('containmentHistory'),el('incidentLog'));
-        controls.append(el('emergencyCard'),el('chat'),el('roomCard'),el('settings'));
+        primary.append(el('panel'),el('roomCard'));
+        controls.append(el('emergencyCard'),el('chat'),el('containmentHistory'),el('incidentLog'),el('settings'));
       }else{
-        primary.append(el('panel'),el('containmentHistory'),el('incidentLog'));
+        primary.append(el('panel'),el('roomCard'));
         controls.append(el('emergencyCard'),el('chat'));
-        details.append(el('roomCard'),el('settings'));
+        details.append(el('containmentHistory'),el('incidentLog'),el('settings'));
       }
     };
     const listen=query=>{if(typeof query.addEventListener==='function')query.addEventListener('change',sync);else if(typeof query.addListener==='function')query.addListener(sync)};
@@ -474,7 +476,7 @@ else {
    }));
    if(el('logExport').hidden===false)el('logExport').value=logText();
   }
-  function logText(){return JSON.stringify({app:'Serenity Shield',build:19,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse(),containmentHistory:containmentHistory.slice().reverse(),containmentHistoryDropped:historyDropped,confirmedMoves},null,2)}
+  function logText(){return JSON.stringify({app:'Serenity Shield',build:20,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse(),containmentHistory:containmentHistory.slice().reverse(),containmentHistoryDropped:historyDropped,confirmedMoves},null,2)}
   el('clearDone').onclick=()=>{queue.clear();renderQueue()};
   el('clearAll').onclick=()=>{queue.archiveAll();renderQueue();el('review').open=false;};
   el('showLog').onclick=()=>{const t=el('logExport');t.hidden=!t.hidden;if(!t.hidden){t.value=logText();t.focus();t.select?.()}};
