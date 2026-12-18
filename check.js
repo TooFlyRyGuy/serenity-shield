@@ -143,14 +143,36 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('[data-build]').textContent='DEVELOPMENT / 18';
-  // Keep room activity tucked away in the sidebar, but open it in the dashboard.
+  document.querySelector('[data-build]').textContent='DEVELOPMENT / 19';
+  // Independent vertical stacks: opening an alert/log never delays the next
+  // card in the neighboring column. Reparent the same nodes (not copies) at
+  // breakpoints, keeping compact focus order and existing disclosure state.
   if(typeof window.matchMedia==='function'){
-    const wide=window.matchMedia('(min-width: 720px)');
-    const sync=()=>{el('roomCard').open=wide.matches;el('recentActivity').open=wide.matches};
-    sync();
-    if(typeof wide.addEventListener==='function')wide.addEventListener('change',sync);
-    else if(typeof wide.addListener==='function')wide.addListener(sync);
+    const wide=window.matchMedia('(min-width: 720px)'),large=window.matchMedia('(min-width: 1100px)');
+    let layoutWidth=-1;
+    const sync=()=>{
+      const next=large.matches?3:wide.matches?2:1;
+      if(layoutWidth===next)return;
+      if((layoutWidth>1)!==(next>1)||layoutWidth<0){
+        el('roomCard').open=next>1;el('recentActivity').open=next>1;
+      }
+      layoutWidth=next;
+      const primary=el('primaryStack'),controls=el('controlStack'),details=el('detailStack');
+      if(next===1){
+        primary.append(el('panel'));
+        controls.append(el('emergencyCard'),el('chat'));
+        details.append(el('roomCard'),el('containmentHistory'),el('incidentLog'),el('settings'));
+      }else if(next===2){
+        primary.append(el('panel'),el('containmentHistory'),el('incidentLog'));
+        controls.append(el('emergencyCard'),el('chat'),el('roomCard'),el('settings'));
+      }else{
+        primary.append(el('panel'),el('containmentHistory'),el('incidentLog'));
+        controls.append(el('emergencyCard'),el('chat'));
+        details.append(el('roomCard'),el('settings'));
+      }
+    };
+    const listen=query=>{if(typeof query.addEventListener==='function')query.addEventListener('change',sync);else if(typeof query.addListener==='function')query.addListener(sync)};
+    sync();listen(wide);listen(large);
   }
   let unsupported=new Set();
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
@@ -240,6 +262,15 @@ else {
   }
   let chatEvidenceEnabled=false;const chatPending=new Map();
   const autoRename=el('autoRename'),autoSpam=el('autoSpam'),saveEvidence=el('saveEvidence');
+  // These preferences default on, but remain editable before the pilot.
+  // Verified coverage and native host confirmation still gate every move.
+  autoRename.checked=true;autoRename.disabled=false;saveEvidence.checked=true;
+  function evidenceNotice(){
+    write('evidenceNotice',saveEvidence.disabled
+      ?(chatEvidenceEnabled?'Saving flagged public chat in the incident log. Stop pilot to change.':'Flagged chat text is not being saved.')
+      :(saveEvidence.checked?'Saves flagged public chat only. Notify participants and obtain consent before starting; opt out in Settings.':'Flagged chat text will not be saved.'));
+  }
+  saveEvidence.onchange=evidenceNotice;
   const autoActive=()=>autoRename.checked&&!autoRename.disabled&&privatePilotConnected&&chatEnabled;
   const spamActive=()=>autoSpam.checked&&!autoSpam.disabled&&privatePilotConnected&&chatEnabled;
   const automaticActive=item=>item.automatic==='spam'?spamActive():autoActive();
@@ -443,7 +474,7 @@ else {
    }));
    if(el('logExport').hidden===false)el('logExport').value=logText();
   }
-  function logText(){return JSON.stringify({app:'Serenity Shield',build:18,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse(),containmentHistory:containmentHistory.slice().reverse(),containmentHistoryDropped:historyDropped,confirmedMoves},null,2)}
+  function logText(){return JSON.stringify({app:'Serenity Shield',build:19,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse(),containmentHistory:containmentHistory.slice().reverse(),containmentHistoryDropped:historyDropped,confirmedMoves},null,2)}
   el('clearDone').onclick=()=>{queue.clear();renderQueue()};
   el('clearAll').onclick=()=>{queue.archiveAll();renderQueue();el('review').open=false;};
   el('showLog').onclick=()=>{const t=el('logExport');t.hidden=!t.hidden;if(!t.hidden){t.value=logText();t.focus();t.select?.()}};
@@ -576,7 +607,7 @@ async function startPilot(epoch,hostId){
 function clearChat(){
  const priorSession=chatSession,requested=chatSessionRequested;chatSession=null;chatSessionRequested=false;if(priorSession&&requested)void closeRoomSession(priorSession);
  for(const item of chatPending.values())if(!item.done&&!item.contained)item.containmentStatus='Public chat pilot stopped before sender identity could be verified.';
- privatePilotConnected=false;autoRename.checked=false;autoRename.disabled=true;autoSpam.disabled=false;saveEvidence.disabled=false;chatEvidenceEnabled=false;containmentClaims.clear();
+ privatePilotConnected=false;autoRename.disabled=false;autoSpam.disabled=false;saveEvidence.disabled=false;chatEvidenceEnabled=false;containmentClaims.clear();evidenceNotice();
  el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
  el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();chatPending.clear();
  if(running)renderQueue();
@@ -691,8 +722,6 @@ async function checkChat(epoch){
   }
   if(['Disconnected / restart stream','Zoom rejected handshake','Stopped / cleared'].some(v=>data.state.startsWith(v))){failure=data.state;throw Error();}
   privatePilotConnected=!data.full&&data.state==='Public chat connected';
-  autoRename.disabled=!privatePilotConnected;
-  if(!privatePilotConnected)autoRename.checked=false;
   if(pruneContainment())renderQueue();
   feedTone(privatePilotConnected?'live':'waiting');
   write('chatState',data.full?'Partial coverage':data.state+' / '+data.count+' posts');
@@ -721,8 +750,8 @@ async function checkChat(epoch){
 el('chatToggle').onclick=()=>{
  if(rtmsStarting||rtmsStopping)return;
  if(!running||chatEnabled||rtmsOwned)return clearChat();
- rtmsAttempted=false;rtmsStartTime=0;chatEvidenceEnabled=saveEvidence.checked;saveEvidence.disabled=true;
- try{chatSession=newChatSession()}catch{write('chatState','Secure session unavailable');return;}
+ rtmsAttempted=false;rtmsStartTime=0;chatEvidenceEnabled=saveEvidence.checked;saveEvidence.disabled=true;evidenceNotice();
+ try{chatSession=newChatSession()}catch{saveEvidence.disabled=false;chatEvidenceEnabled=false;evidenceNotice();write('chatState','Secure session unavailable');return;}
  write('chatDiag','Identity diagnostics will appear after connecting.');el('chatTest').disabled=true;chatEnabled=true;write('chatState','Authorizing this meeting…');write('chatToggle','Stop public chat pilot');checkChat(++chatEpoch);
 };
 el('chatTest').onclick=()=>{

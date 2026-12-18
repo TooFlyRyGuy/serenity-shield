@@ -61,6 +61,18 @@ async function main(){
  assert(clear.width<jump.width);
  await shot('caution-sidebar');
  await page.locator('#jump').click();assert(await page.locator('#review').evaluate(el=>el.open));
+ // A tall open review must not create a matching empty row in the other column.
+ for(const width of [900,1200]){
+   await page.setViewportSize({width,height:850});
+   await page.waitForFunction(()=>document.querySelector('#chat').parentElement.id==='controlStack');
+   const emergency=await page.locator('.emergency').boundingBox(),chat=await page.locator('#chat').boundingBox();
+   assert(Math.abs(chat.y-(emergency.y+emergency.height)-14)<2,'Public chat must sit immediately below emergency, independent of alert height');
+   const alert=await page.locator('#alertCard').boundingBox(),history=await page.locator('#containmentHistory').boundingBox();
+   assert(Math.abs(history.y-(alert.y+alert.height)-14)<2,'Containment history must sit immediately below alert card');
+   await noOverflow();
+ }
+ await page.setViewportSize({width:350,height:850});
+
  await page.locator('#clearAll').click();await tier('Normal','rgb(11, 32, 38)');
  assert.equal(await page.locator('#alertCount').textContent(),'0');
  assert(await page.locator('#incidentLog').isVisible());assert(!(await page.locator('#review').isVisible()));

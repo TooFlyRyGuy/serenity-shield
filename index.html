@@ -10,13 +10,14 @@
 </head>
 <body>
 <main>
-  <header class="brand"><div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div><small data-build>DEVELOPMENT / 18</small></header>
+  <header class="brand"><div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div><small data-build>DEVELOPMENT / 19</small></header>
   <section id="control">
     <div class="monitor">
       <div class="monitorCopy"><h1 id="state" role="status">Checking Zoom…</h1><p id="note">Waiting for a meeting.</p></div>
       <button id="action" disabled>Connecting…</button>
     </div>
     <div id="host" hidden>
+      <div id="primaryStack" class="dashboardStack">
       <div hidden id="panel">
         <section id="alertCard" aria-label="Room status and alerts">
           <div id="overview">
@@ -38,7 +39,9 @@
           </details>
         </section>
       </div>
-      <section class="emergency card" aria-label="Emergency controls">
+      </div>
+      <div id="controlStack" class="dashboardStack">
+      <section id="emergencyCard" class="emergency card" aria-label="Emergency controls">
         <button id="drill" disabled aria-describedby="lockdownDescription">Emergency lockdown</button>
         <p id="lockdownDescription">Mute, camera-off requests and waiting room. Not full suspension.</p>
         <p id="result" role="status">Ready — no meeting controls changed.</p>
@@ -49,9 +52,12 @@
       </section>
         <section id="chat" hidden class="card" aria-label="ChatGuard">
           <div class="chatHead"><h2>Public chat</h2><strong id="chatState" role="status">Off</strong></div>
+          <p id="evidenceNotice" class="evidenceNotice">Saves flagged public chat only. Notify participants and obtain consent before starting; opt out in Settings.</p>
           <button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p>
           <details><summary>Chat test tools</summary><p id="chatDiag" aria-live="polite">Identity diagnostics will appear after connecting.</p><button id="chatTest">Simulate 3 repeated posts</button></details>
         </section>
+      </div>
+      <div id="detailStack" class="dashboardStack">
         <details id="roomCard" hidden class="card" aria-label="Room activity">
           <summary>Room activity</summary>
           <div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div>
@@ -70,10 +76,11 @@
         <p>A short chime on this device for new live alerts. Use headphones to keep it discreet; speakers may be picked up by your microphone.</p>
         <label for="mode">Alert sensitivity</label><select id="mode"><option value="normal">Standard</option><option value="high">High</option><option value="low">Low</option></select><p id="rules"></p>
         <label class="setting"><input type="checkbox" id="autoSpam" checked> Automatically contain repeated public chat spam</label><p>Moves a uniquely verified attendee to the waiting room. Never targets hosts or co-hosts. Private beta; messages are not deleted.</p><p id="chatRule">3 identical public posts in 5 seconds.</p>
-        <label class="setting"><input type="checkbox" id="autoRename" disabled> Automatically contain repeated renames</label>
-        <label class="setting"><input type="checkbox" id="saveEvidence"> Save flagged public chat in the incident log</label><p>Enable before starting the chat pilot, with participant notice and consent. No private chat or video is captured. Use Zoom’s recording controls for video.</p>
+        <label class="setting"><input type="checkbox" id="autoRename" checked> Automatically contain repeated renames</label><p>Applies when the verified private chat pilot is connected. Zoom confirmation is still required.</p>
+        <label class="setting"><input type="checkbox" id="saveEvidence" checked> Save flagged public chat in the incident log</label><p>On by default. Notify participants and obtain appropriate consent before starting the pilot. Turn off before starting if you do not want flagged text saved. No private chat or video is captured.</p>
         <footer>Activity stays in memory. Brief changes between checks may be missed. Clear alerts without deleting the incident log; download before closing.</footer>
       </details>
+      </div>
     </div>
   </section>
 </main>
