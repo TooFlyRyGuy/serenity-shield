@@ -23,12 +23,13 @@ async function call(token,action='arm',id=session,extra={}){
  assert.equal((await call(context('host',fresh()),'arm','bad')).status,400);
  assert.equal(calls.length,0);
  assert.equal((await call(context('host',fresh(),'room/A+'),'arm',session,{'x-room':'spoof','x-user':'spoof'})).status,200);
- assert.deepEqual(calls[0],{room:'room/A+',user:'host',session,action:'arm'});
+ assert.deepEqual(calls[0],{room:'room/A+',user:'host',session,action:'arm',evidence:false});
  assert.equal((await call(context('host',fresh(),'room/B/'),'status')).status,200);
- assert.equal(calls[1].room,'room/B/');
- assert.equal((await call(context('host',fresh(),'room/A+'),'stop')).status,200);
- assert.equal(calls[2].action,'stop');
+ assert.equal(calls[1].room,'room/B/');assert.equal(calls[1].evidence,false);
+ assert.equal((await call(context('host',fresh(),'room/A+'),'stop',session,{'x-chatguard-evidence':'1'})).status,200);
+ assert.equal(calls[2].action,'stop');assert.equal(calls[2].evidence,false);
+ assert.equal((await call(context('host',fresh()),'arm',session,{'x-chatguard-evidence':'1'})).status,200);assert.equal(calls[3].evidence,true);
  delete process.env.CHATGUARD_HOST_IDS;
- assert.equal((await call(context('host',fresh()),'arm',session,{'x-chatguard-setup':'1'})).status,503);assert.equal(calls.length,3);
+ assert.equal((await call(context('host',fresh()),'arm',session,{'x-chatguard-setup':'1'})).status,503);assert.equal(calls.length,4);
  console.log('PASS verified Zoom context, expiry, breakout denial, host allowlist, dynamic room binding, session action validation, no unauthenticated setup diagnostics, alert-field filtering.');
 })().catch(e=>{console.error(e);process.exitCode=1});

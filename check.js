@@ -60,18 +60,37 @@ function tracker(){
 }
 
 function reviewQueue(){
-  let items=[],active=new Set(),seq=0;
+  let items=[],history=[],active=new Set(),seq=0,dropped=0;
+  function add(item){
+    item={seq:++seq,created:Date.now(),done:false,...item};
+    items.unshift(item);items.length=Math.min(items.length,8);
+    history.unshift(item);if(history.length>250){history.pop();dropped++}
+    return item;
+  }
   function update({tier,flags,people},stamp){
     const reasons=[...flags.map(f=>f.split(' (')[0]),...people.map(p=>p.label+' '+p.risk)];
     const fresh=reasons.some(r=>!active.has(r));
     active=new Set(reasons);
     if(!tier||!fresh)return false;
     const message=[...flags,...people.map(p=>p.label+' / '+p.reason)].join(' | ');
-    items.unshift({seq:++seq,stamp,tier,message,done:false,created:Date.now(),targets:people.filter(p=>p.id.startsWith('u:')&&p.reason.includes('renames')).map(p=>({uuid:p.id.slice(2),label:p.label,reason:p.reason}))});
-    items.length=Math.min(items.length,8);
+    add({stamp,tier,message,targets:people.filter(p=>p.id.startsWith('u:')&&p.reason.includes('renames')).map(p=>({uuid:p.id.slice(2),label:p.label,reason:p.reason}))});
     return true;
   }
-  return {addRename(message,stamp,uuid,chatEpoch){const item={seq:++seq,stamp,tier:1,message,done:false,created:Date.now(),chatEpoch,automatic:true,targets:[{uuid}]};items.unshift(item);items.length=Math.min(items.length,8);return item},addChat(message,stamp,chatEpoch=null){items.unshift({seq:++seq,stamp,tier:1,message,done:false,created:Date.now(),chatEpoch});items.length=Math.min(items.length,8)},update,list:()=>items,clear:()=>{items=items.filter(i=>!i.done)}};
+  function archiveAll(){for(const item of items){item.done=true;item.reviewedAt=Date.now()}items=[]}
+  function log(){return history.map(({seq,created,stamp,tier,message,done,reviewedAt,containmentStatus,evidence,automatic})=>({seq,created,stamp,tier,message,done,reviewedAt,containmentStatus,evidence,automatic:!!automatic}))}
+  return {
+    addRename(message,stamp,uuid,chatEpoch){return add({stamp,tier:1,message,chatEpoch,automatic:'rename',targets:[{uuid}]})},
+    addChat(message,stamp,chatEpoch=null,extra={}){return add({stamp,tier:1,message,chatEpoch,...extra})},
+    update,list:()=>items,log,dropped:()=>dropped,archiveAll,resetActive(){archiveAll();active.clear()},clear:()=>{items=items.filter(i=>!i.done)}
+  };
+}
+const participantUuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
+function chatTarget(rows,host,target){
+ if(!participantUuid(target)||!Array.isArray(rows))return null;
+ const exact=rows.filter(p=>participantUuid(p?.participantUUID)&&p.participantUUID.toLowerCase()===target.toLowerCase());
+ if(exact.length!==1)return null;
+ const p=exact[0];
+ return /^(attendee|participant)$/i.test(p.role||'')&&p.participantUUID.toLowerCase()!==String(host).toLowerCase()?p:null;
 }
 async function emergencyLockdown({sdk,available,active,limit,report}){
  const results=[];
@@ -117,12 +136,12 @@ async function emergencyLockdown({sdk,available,active,limit,report}){
  });
  return results;
 }
-if(typeof document==='undefined') module.exports={compare,recent,tracker,allowed,reviewQueue,emergencyLockdown};
+if(typeof document==='undefined') module.exports={compare,recent,tracker,allowed,reviewQueue,emergencyLockdown,chatTarget};
 else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('main>section>small').textContent='DEVELOPMENT / 11';
+  document.querySelector('main>section>small').textContent='DEVELOPMENT / 12';
   let unsupported=new Set();
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
@@ -130,11 +149,12 @@ else {
   let scan=tracker(), queue=reviewQueue();
   const levels=['Normal','Caution','Warning','Critical'];
   let containmentRoster=[], containmentHost='', containmentBusy=false;
-  let privatePilotConnected=false, autoAttempted=new Set();
-  const autoRename=document.createElement('input');autoRename.type='checkbox';autoRename.id='autoRename';autoRename.disabled=true;
-  const autoLabel=document.createElement('label');autoLabel.htmlFor='autoRename';autoLabel.append(autoRename,document.createTextNode(' Automatically contain repeated renames (private test only)'));
-  el('chatToggle').after(autoLabel);
+  let privatePilotConnected=false, autoAttempted=new Set(), chatAttempted=new Set();
+  let chatEvidenceEnabled=false;
+  const autoRename=el('autoRename'),autoSpam=el('autoSpam'),saveEvidence=el('saveEvidence');
   const autoActive=()=>autoRename.checked&&!autoRename.disabled&&privatePilotConnected&&chatEnabled;
+  const spamActive=()=>autoSpam.checked&&!autoSpam.disabled&&privatePilotConnected&&chatEnabled;
+  const automaticActive=item=>item.automatic==='spam'?spamActive():autoActive();
   const isAttendee=p=>/^(attendee|participant)$/i.test(p?.role||'')&&typeof p.participantUUID==='string'&&p.participantUUID.length>0&&typeof p.screenName==='string'&&p.screenName.trim().length>0;
   function candidates(rows,host){
     if(!Array.isArray(rows))return [];
@@ -146,7 +166,8 @@ else {
   }
   async function containTarget(item,target,manual){
     if(containmentBusy||!freshAlert(item))return;
-    const token=generation, expectedHost=containmentHost, active=()=>token===generation&&freshAlert(item)&&(!item.automatic||autoActive());
+    const roleOK=r=>item.automatic==='spam'?originalHostRole(r):allowed(r);
+    const token=generation, expectedHost=containmentHost, active=()=>token===generation&&freshAlert(item)&&(!item.automatic||automaticActive(item));
     const setStatus=message=>{item.containmentStatus=message;if(token===generation&&queue.list().includes(item))renderQueue()};
     if(!expectedHost||!['getUserContext','getMeetingParticipants','putParticipantToWaitingRoom','getWaitingRoomParticipants'].every(available)){
       setStatus('Containment unavailable: check Zoom client and app permissions.');return;
@@ -155,27 +176,27 @@ else {
     let issued=false;
     try{
       const user=await limit(sdk.getUserContext());
-      if(!active()||!allowed(user.role)||user.participantUUID!==expectedHost)throw Error('Host or session changed');
+      if(!active()||!roleOK(user.role)||user.participantUUID!==expectedHost)throw Error('Host or session changed');
       const {participants}=await limit(sdk.getMeetingParticipants());
       if(!active())throw Error('Alert expired');
-      const live=candidates(participants,user.participantUUID).find(p=>p.participantUUID===target.participantUUID);
+      const live=item.automatic==='spam'?chatTarget(participants,user.participantUUID,item.targetUUID):candidates(participants,user.participantUUID).find(p=>p.participantUUID===target.participantUUID);
       if(!live)throw Error('Attendee left or role changed');
       if(manual&&(live.screenName!==target.screenName||participants.filter(p=>p.screenName===live.screenName).length!==1))throw Error('Sender name changed or is ambiguous; review again');
       const now=await limit(sdk.getUserContext());
-      if(!active()||!allowed(now.role)||now.participantUUID!==expectedHost)throw Error('Host or session changed');
+      if(!active()||!roleOK(now.role)||now.participantUUID!==expectedHost)throw Error('Host or session changed');
       issued=true;
       await limit(sdk.putParticipantToWaitingRoom({participantUUID:live.participantUUID}));
       item.contained=true;
-      if(!active()){return;}
+      if(!active()){item.containmentStatus='Move requested; verify in Zoom.';return;}
       const waiting=await limit(sdk.getWaitingRoomParticipants());
       const verified=Array.isArray(waiting.participants)&&waiting.participants.some(p=>p.participantUUID===live.participantUUID);
       item.containmentStatus=verified?'Contained: '+live.screenName+' is in the waiting room.':'Move requested for '+live.screenName+'; verify in Zoom.';
-      if(manual)item.containmentStatus+=' Existing messages were not deleted.';
+      if(manual||item.automatic==='spam')item.containmentStatus+=' Existing messages were not deleted.';
     }catch{
       item.contained=issued;
       item.containmentStatus=issued?'Move not independently confirmed. Verify in Zoom before retrying.':'No change made: attendee, host, alert, or permission could not be verified.';
     }finally{
-      containmentBusy=false;if(token===generation&&queue.list().includes(item))renderQueue();
+      containmentBusy=false;if(token===generation)renderQueue();
     }
   }
   async function automaticRename(report){
@@ -190,6 +211,16 @@ else {
       break;
     }
   }
+  async function automaticChat(item){
+   if(!spamActive()||item.chatEpoch!==chatEpoch||!freshAlert(item)||!Number.isSafeInteger(item.alertAt)||Date.now()-item.alertAt>15000||item.alertAt>Date.now()+2000)return;
+   if(!item.targetUUID){item.containmentStatus='Automatic containment unavailable: sender identity not verified. Select the sender manually.';renderQueue();return;}
+   const live=chatTarget(containmentRoster,containmentHost,item.targetUUID);
+   if(!live){item.containmentStatus='Automatic containment skipped: sender is not a uniquely verified attendee.';renderQueue();return}
+   if(chatAttempted.has(item.targetUUID)){item.containmentStatus='A move was already attempted for this sender; review in Zoom.';renderQueue();return}
+   if(containmentBusy){item.containmentStatus='Another containment is in progress; review this alert.';renderQueue();return}
+   chatAttempted.add(item.targetUUID);item.automatic='spam';
+   await containTarget(item,live,false);
+  }
   function actionsFor(item,li){
     if(item.containmentStatus){const p=document.createElement('p');p.textContent=item.containmentStatus;p.setAttribute('role','status');li.append(p);}
     if(item.done||item.contained||item.automatic||(!item.targets?.length&&item.chatEpoch==null))return;
@@ -203,7 +234,7 @@ else {
       }
       return;
     }
-    const note=document.createElement('p');note.textContent='Confirm the sender in Zoom chat, then select them below. Chat sender matching is not yet verified.';li.append(note);
+    const note=document.createElement('p');note.textContent='Confirm the sender in Zoom chat, then select them below.';li.append(note);
     const sel=document.createElement('select');sel.setAttribute('aria-label','Confirmed sender in Zoom chat');
     sel.add(new Option('Select confirmed sender…',''));
     for(const p of list.filter(p=>containmentRoster.filter(q=>q.screenName===p.screenName).length===1))sel.add(new Option(p.screenName,p.participantUUID));
@@ -218,7 +249,7 @@ else {
     el('jump').hidden=!pending;
     write('jump','Review alerts ('+pending+')');
     write('summary','Alert review / '+pending+' pending');
-    el('clearDone').hidden=pending===items.length;
+    el('clearDone').hidden=pending===items.length;el('clearAll').hidden=!items.length;renderLog();
     el('inbox').replaceChildren(...items.map(item=>{
       const li=document.createElement('li');
       li.dataset.done=String(item.done);
@@ -227,13 +258,33 @@ else {
       p.textContent=item.message;
       const button=document.createElement('button');
       button.textContent=item.done?'Reopen':'Mark reviewed';
-      button.onclick=()=>{item.done=!item.done;renderQueue()};
+      button.onclick=()=>{item.done=!item.done;item.reviewedAt=item.done?Date.now():undefined;renderQueue()};
       li.append(p); actionsFor(item,li); li.append(button);
       return li;
     }));
   }
   el('jump').onclick=()=>{el('review').open=true;el('summary').focus();el('review').scrollIntoView({block:'start'})};
+  function renderLog(){
+   const logs=queue.log();el('incidentLog').hidden=!logs.length;
+   write('logSummary','Incident log / '+logs.length+' events');
+   write('logNotice',(queue.dropped()?queue.dropped()+' older events exceeded the 250-event limit. ':'')+'Log stays in this meeting sidebar. Download or copy before closing. Flagged public chat only; Zoom recording is separate.');
+   el('logList').replaceChildren(...logs.slice(0,20).map(item=>{
+     const li=document.createElement('li');li.textContent=item.stamp+' / '+item.message+(item.done?' / Reviewed':'');
+     if(item.containmentStatus){const p=document.createElement('p');p.textContent=item.containmentStatus;li.append(p)}
+     if(item.evidence){const p=document.createElement('p');p.textContent='Flagged public chat (3 repeats): '+item.evidence.text+(item.evidence.truncated?' [truncated]':'');li.append(p)}
+     return li;
+   }));
+   if(el('logExport').hidden===false)el('logExport').value=logText();
+  }
+  function logText(){return JSON.stringify({app:'Serenity Shield',build:12,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse()},null,2)}
   el('clearDone').onclick=()=>{queue.clear();renderQueue()};
+  el('clearAll').onclick=()=>{queue.archiveAll();renderQueue();el('review').open=false;};
+  el('showLog').onclick=()=>{const t=el('logExport');t.hidden=!t.hidden;if(!t.hidden){t.value=logText();t.focus();t.select?.()}};
+  el('downloadLog').onclick=()=>{
+   try{const url=URL.createObjectURL(new Blob([logText()],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='serenity-shield-incidents-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);write('logNotice','Download requested. If Zoom blocks downloads, use Copy log.');}
+   catch{el('logExport').hidden=false;el('logExport').value=logText();write('logNotice','Download unavailable in this client. Select and copy the log.');}
+  };
+
 
   function rules(){
     const [a,b,c]=limits[el('mode').value]||limits.normal;
@@ -341,7 +392,7 @@ async function startPilot(epoch,hostId){
 }
 function clearChat(){
  const priorSession=chatSession,requested=chatSessionRequested;chatSession=null;chatSessionRequested=false;if(priorSession&&requested)void closeRoomSession(priorSession);
- privatePilotConnected=false;autoRename.checked=false;autoRename.disabled=true;autoAttempted.clear();
+ privatePilotConnected=false;autoRename.checked=false;autoRename.disabled=true;autoSpam.disabled=false;saveEvidence.disabled=false;chatEvidenceEnabled=false;autoAttempted.clear();chatAttempted.clear();
  el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
  el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();
  write('chatState','Off');write('chatToggle',rtmsOwned?'Stop public chat pilot':'Start public chat pilot');
@@ -351,9 +402,13 @@ function clearChat(){
 function chatReport(a,practice=false){
  const tag=practice?'Practice':'ChatGuard';
  const message=tag+' / '+a.label+' / 3 identical posts in '+a.span+' ms';
- queue.addChat(message,new Date(a.at).toLocaleTimeString(),practice?null:chatEpoch);
+ const extra={alertAt:a.at};
+ if(!practice&&participantUuid(a.targetUUID))extra.targetUUID=a.targetUUID.toLowerCase();
+ if(!practice&&chatEvidenceEnabled&&a.evidence&&typeof a.evidence.text==='string'&&a.evidence.text.length<=2048&&a.evidence.repetitions===3)extra.evidence={text:a.evidence.text,truncated:a.evidence.truncated===true,repetitions:3};
+ const item=queue.addChat(message,new Date(a.at).toLocaleTimeString(),practice?null:chatEpoch,extra);
  renderQueue();
  write('chatNote',message+'. Review in Zoom before acting.');
+ return item;
 }
 function feedTone(tone){el('chatState').closest?.('#chat')?.setAttribute('data-feed',tone)}
 async function checkChat(epoch){
@@ -371,7 +426,7 @@ async function checkChat(epoch){
   const session=chatSession, action=rtmsAttempted?'status':'arm';
   if(!session)throw Error();
   chatSessionRequested=true;
-  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-action':action,'x-chatguard-session':session},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-action':action,'x-chatguard-session':session,'x-chatguard-evidence':chatEvidenceEnabled?'1':'0'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
   if(epoch!==chatEpoch){if(action==='arm'&&r.ok)void closeRoomSession(session);return;}
   if(!r.ok){
    clearChat();feedTone('error');write('chatState',({409:'Another session is active in this meeting',410:'Room authorization ended',429:'Room session limit reached',503:'Receiver not configured',401:'Zoom context unavailable',403:'Host or session not authorized'})[r.status]||'Receiver offline');return;
@@ -401,10 +456,11 @@ async function checkChat(epoch){
   if(!privatePilotConnected)autoRename.checked=false;
   feedTone(privatePilotConnected?'live':'waiting');
   write('chatState',data.full?'Partial coverage':data.state+' / '+data.count+' posts');
-  const current=new Set();
+  const current=new Set(chatSeen);
   for(const a of data.alerts.slice().reverse()){
-   const id=a.at+'-'+a.label;current.add(id);
-   if(!chatSeen.has(id))chatReport(a);
+   const id=typeof a.id==='string'?a.id:a.at+'-'+a.label;current.add(id);
+   if(!chatSeen.has(id)){const item=chatReport(a);if(spamActive())void automaticChat(item);}
+
   }
   chatSeen=current;
   chatTimer=setTimeout(()=>checkChat(epoch),1500);
@@ -413,7 +469,7 @@ async function checkChat(epoch){
 el('chatToggle').onclick=()=>{
  if(rtmsStarting||rtmsStopping)return;
  if(!running||chatEnabled||rtmsOwned)return clearChat();
- rtmsAttempted=false;rtmsStartTime=0;
+ rtmsAttempted=false;rtmsStartTime=0;chatEvidenceEnabled=saveEvidence.checked;saveEvidence.disabled=true;
  try{chatSession=newChatSession()}catch{write('chatState','Secure session unavailable');return;}
  el('chatTest').disabled=true;chatEnabled=true;write('chatState','Authorizing this meeting…');write('chatToggle','Stop public chat pilot');checkChat(++chatEpoch);
 };
@@ -426,7 +482,7 @@ el('chatTest').onclick=()=>{
 };
 
 function reset(title,note,host=false) { clearChat();
-    containmentRoster=[]; containmentHost=''; queue=reviewQueue(); renderQueue(); el("review").open=false; scan=tracker(); write("signals",""); write("level",""); generation++; clearTimeout(timer); running=false; previous=null; log=[]; events=[];
+    containmentRoster=[]; containmentHost=''; if(host)queue.resetActive();else queue=reviewQueue(); renderQueue(); el("review").open=false; scan=tracker(); write("signals",""); write("level",""); generation++; clearTimeout(timer); running=false; previous=null; log=[]; events=[];
     totals={joins:0,leaves:0,names:0};
     el('panel').hidden=true; el('host').hidden=!host;
     write('state',title); write('note',note); write('alert',''); write('count','-');
@@ -439,7 +495,7 @@ function reset(title,note,host=false) { clearChat();
   const ready=()=>reset('Dashboard ready','Monitoring is off. Start to compare the participant list every 3 seconds.',true);
   function start() {
     running=true; write('state','Checking host access...'); write('note','Reading the initial count.');
-    write('action','Stop and clear'); el('action').onclick=ready; sample(++generation);
+    write('action','Stop monitoring'); el('action').onclick=ready; sample(++generation);
   }
   async function sample(token) {
     try {
