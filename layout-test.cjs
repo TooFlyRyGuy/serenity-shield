@@ -50,6 +50,15 @@ async function main(){
  assert.equal(await page.locator('#containedCount').textContent(),'0');
  assert(await page.locator('#containmentHistory summary').isVisible());
  for(const width of [320,350,480]){await page.setViewportSize({width,height:850});await noOverflow()}
+ // Header controls stay compact, working on both sidebar and pop-out widths.
+ for(const width of [320,350,900,1200]){
+   await page.setViewportSize({width,height:850});
+   assert(await page.locator('#settingsToggle').isVisible());assert(await page.locator('#announcementToggle').isVisible());
+   await page.locator('#settingsToggle').click();assert(await page.locator('#settings').isVisible());assert(await page.locator('#soundEnabled').isChecked());
+   const settings=await page.locator('#settings').boundingBox();assert(settings.x>=0&&settings.x+settings.width<=width+1,'Settings panel stays inside viewport');await noOverflow();
+   await page.locator('#announcementToggle').click();assert(!(await page.locator('#settings').isVisible()));assert(await page.locator('#announcements').isVisible());
+   assert(!(await page.locator('#announcementDot').isVisible()));await page.locator('#announcementClose').click();assert(!(await page.locator('#announcements').isVisible()));
+ }
  await page.setViewportSize({width:350,height:850});await shot('normal-sidebar');
  // A real mocked receiver alert, not CSS or direct DOM mutation.
  await page.evaluate(()=>{document.querySelector('#autoSpam').checked=false;window.alerts=[{id:'a'.repeat(32),label:'Guest 1',at:Date.now(),span:1800,repetitions:3,mapping:'v1'}]});

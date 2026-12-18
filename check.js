@@ -190,7 +190,7 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('[data-build]').textContent='DEVELOPMENT / 21';
+  document.querySelector('[data-build]').textContent='DEVELOPMENT / 22';
   // Independent vertical stacks: opening an alert/log never delays the next
   // card in the neighboring column. Reparent the same nodes (not copies) at
   // breakpoints, keeping compact focus order and existing disclosure state.
@@ -210,19 +210,49 @@ else {
       if(next===1){
         primary.append(el('panel'));
         controls.append(el('emergencyCard'),el('chat'));
-        details.append(el('roomCard'),el('containmentHistory'),el('incidentLog'),el('settings'));
+        details.append(el('roomCard'),el('containmentHistory'),el('incidentLog'));
       }else if(next===2){
         primary.append(el('panel'),el('roomCard'));
-        controls.append(el('emergencyCard'),el('chat'),el('containmentHistory'),el('incidentLog'),el('settings'));
+        controls.append(el('emergencyCard'),el('chat'),el('containmentHistory'),el('incidentLog'));
       }else{
         primary.append(el('panel'),el('roomCard'));
         controls.append(el('emergencyCard'),el('chat'));
-        details.append(el('containmentHistory'),el('incidentLog'),el('settings'));
+        details.append(el('containmentHistory'),el('incidentLog'));
       }
     };
     const listen=query=>{if(typeof query.addEventListener==='function')query.addEventListener('change',sync);else if(typeof query.addListener==='function')query.addListener(sync)};
     sync();listen(wide);listen(large);
   }
+  // Header panels share the same live settings nodes; no duplicate controls.
+  const headerPanels=[['settingsToggle','settings','settingsClose'],['announcementToggle','announcements','announcementClose']];
+  const announcementVersion='22',announcementKey='serenity-shield-announcement-seen';
+  let releaseSeen=false;
+  try{releaseSeen=window.localStorage?.getItem(announcementKey)===announcementVersion;}catch{}
+  function updateAnnouncementDot(){
+    el('announcementDot').hidden=releaseSeen;
+    el('announcementToggle').setAttribute('aria-label',releaseSeen?'App announcements':'App announcements — new release');
+  }
+  function closeHeaderPanel([button,panel],focus=false){
+    el(panel).hidden=true;el(button).setAttribute('aria-expanded','false');if(focus&&!el(button).hidden)el(button).focus();
+  }
+  for(const entry of headerPanels){
+    const [button,panel,close]=entry;
+    el(panel).hidden=true;
+    el(button).onclick=()=>{
+      if(el(button).hidden)return;
+      if(!el(panel).hidden){closeHeaderPanel(entry,true);return;}
+      for(const other of headerPanels)if(other!==entry)closeHeaderPanel(other);
+      el(panel).hidden=false;el(button).setAttribute('aria-expanded','true');el(close).focus();
+      if(panel==='announcements'){
+        releaseSeen=true;try{window.localStorage?.setItem(announcementKey,announcementVersion)}catch{}
+        updateAnnouncementDot();
+      }
+    };
+    el(close).onclick=()=>closeHeaderPanel(entry,true);
+    const escape=e=>{if(e.key==='Escape'&&!el(panel).hidden){e.preventDefault();closeHeaderPanel(entry,true);}};
+    el(panel).onkeydown=escape;el(button).onkeydown=escape;
+  }
+  updateAnnouncementDot();
   let unsupported=new Set();
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
@@ -268,6 +298,7 @@ else {
   }
   // Web Audio only; no microphone/media permissions or Zoom audio injection.
   const soundEnabled=el('soundEnabled');
+  soundEnabled.checked=true;write('soundStatus','On — starts with monitoring');
   let audioContext=null,soundEpoch=0,lastTone=-Infinity,lastToneTier=0;
   function chime(ctx,tier){
     const t=ctx.currentTime;
@@ -306,7 +337,7 @@ else {
     try{chime(audioContext,tier);lastTone=Date.now();lastToneTier=tier}catch{write('soundStatus','Sound unavailable; visual alerts remain active.')}
   }
   function resetSound(){
-    soundEpoch++;soundEnabled.checked=false;write('soundStatus','Off');
+    soundEpoch++;write('soundStatus',soundEnabled.checked?'On — starts with monitoring':'Off');
     if(audioContext){try{Promise.resolve(audioContext.close()).catch(()=>{})}catch{}audioContext=null;}
   }
   let chatEvidenceEnabled=false;const chatPending=new Map();
@@ -523,7 +554,7 @@ else {
    }));
    if(el('logExport').hidden===false)el('logExport').value=logText();
   }
-  function logText(){return JSON.stringify({app:'Serenity Shield',build:21,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse(),containmentHistory:containmentHistory.slice().reverse(),containmentHistoryDropped:historyDropped,confirmedMoves},null,2)}
+  function logText(){return JSON.stringify({app:'Serenity Shield',build:22,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse(),containmentHistory:containmentHistory.slice().reverse(),containmentHistoryDropped:historyDropped,confirmedMoves},null,2)}
   el('clearDone').onclick=()=>{queue.clear();renderQueue()};
   el('clearAll').onclick=()=>{coordination.clear(Date.now());queue.archiveAll();renderQueue();el('review').open=false;};
   el('showLog').onclick=()=>{const t=el('logExport');t.hidden=!t.hidden;if(!t.hidden){t.value=logText();t.focus();t.select?.()}};
@@ -856,6 +887,7 @@ function reset(title,note,host=false) {
     renderQueue(); el("review").open=false; scan=tracker(); coordination=coordinationTracker(); roomReport={tier:0,flags:[],people:[]}; write("signals",""); write("level",""); clearTimeout(timer); running=false; previous=null; log=[]; events=[];
     totals={joins:0,leaves:0,names:0};
     el('panel').hidden=true; el('roomCard').hidden=true; el('chat').hidden=true; el('host').hidden=!host;
+    el('settingsToggle').hidden=!host;closeHeaderPanel(headerPanels[0]);
     write('state',title); write('note',note); write('alert',''); write('count','-');write('liveCount','–');
     keys.forEach(k=>write(k,0)); write('feed','No activity recorded.');
     write('result','Ready — no meeting controls changed.'); el('drill').disabled=!host||emergencyBusy;
@@ -866,7 +898,10 @@ function reset(title,note,host=false) {
   const ready=()=>reset('Dashboard ready','Monitoring is off. Start to compare the participant list every 3 seconds.',true);
   function start() {
     running=true;lastTone=-Infinity;lastToneTier=0; write('state','Checking host access...'); write('note','Reading the initial count.');
-    write('action','Stop monitoring'); el('action').onclick=ready; sample(++generation);
+    write('action','Stop monitoring'); el('action').onclick=ready;
+    // Initialize Web Audio in the real Start Monitoring click, not an async
+    // Zoom or receiver callback. No startup chime; only real alerts or a preview.
+    void configureSound();sample(++generation);
   }
   async function sample(token) {
     try {
