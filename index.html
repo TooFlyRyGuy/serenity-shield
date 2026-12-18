@@ -10,7 +10,7 @@
 </head>
 <body>
 <main>
-  <header class="brand"><div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div><small data-build>DEVELOPMENT / 17</small></header>
+  <header class="brand"><div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div><small data-build>DEVELOPMENT / 18</small></header>
   <section id="control">
     <div class="monitor">
       <div class="monitorCopy"><h1 id="state" role="status">Checking Zoom…</h1><p id="note">Waiting for a meeting.</p></div>
@@ -23,6 +23,11 @@
             <div class="statusLabel"><span class="statusDot" aria-hidden="true"></span>Room status</div>
             <h2 id="level" role="status"></h2>
             <p id="alert" role="status"></p>
+            <div class="metrics" aria-label="Live meeting counters">
+              <div><strong id="liveCount">–</strong><span>In room</span></div>
+              <div><strong id="alertCount">0</strong><span>Active alerts</span></div>
+              <div><strong id="containedCount">0</strong><span title="Verified waiting-room moves by Serenity Shield since opening the app">Contained</span></div>
+            </div>
           </div>
           <div id="alertActions" class="alertActions" hidden><button id="jump" hidden>Review alerts</button><button id="clearAll" hidden aria-label="Clear all alerts, keep incident log">Clear all</button></div>
           <p id="containmentProgress" role="status" hidden></p>
@@ -53,8 +58,16 @@
           <div id="signals"></div>
           <details id="recentActivity"><summary>Recent activity</summary><ol id="feed"></ol></details>
         </details>
+      <details id="containmentHistory" class="card secondary"><summary id="historySummary">Containment history</summary>
+        <p id="historyNotice">No containment requests yet.</p>
+        <ol id="historyList"></ol>
+        <p>To readmit someone, use Zoom’s waiting room. A confirmed move is not proof that a participant is still waiting.</p>
+      </details>
       <details id="incidentLog" class="card secondary" hidden><summary id="logSummary">Incident log</summary><p id="logNotice"></p><ol id="logList"></ol><button id="downloadLog">Download incident log</button><button id="showLog">Copy log</button><textarea id="logExport" rows="8" readonly hidden aria-label="Incident log text"></textarea></details>
       <details id="settings" class="card secondary"><summary>Settings &amp; information</summary>
+        <label class="setting"><input type="checkbox" id="soundEnabled"> Audible alerts</label>
+        <div class="soundControl"><p id="soundStatus" role="status">Off</p><button id="soundTest" type="button">Test sound</button></div>
+        <p>A short chime on this device for new live alerts. Use headphones to keep it discreet; speakers may be picked up by your microphone.</p>
         <label for="mode">Alert sensitivity</label><select id="mode"><option value="normal">Standard</option><option value="high">High</option><option value="low">Low</option></select><p id="rules"></p>
         <label class="setting"><input type="checkbox" id="autoSpam" checked> Automatically contain repeated public chat spam</label><p>Moves a uniquely verified attendee to the waiting room. Never targets hosts or co-hosts. Private beta; messages are not deleted.</p><p id="chatRule">3 identical public posts in 5 seconds.</p>
         <label class="setting"><input type="checkbox" id="autoRename" disabled> Automatically contain repeated renames</label>

@@ -3,8 +3,16 @@ const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('nod
 const script=fs.readFileSync(require('node:path').join(__dirname,'check.js'),'utf8');
 const flush=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r))};
 const target='00000000-0000-4000-8000-000000000001',other='00000000-0000-4000-8000-000000000002';
-function harness({role='host',delayArm=false,targetRole='attendee',targetId=target,duplicate=false,alerts=[],full=false,moveError=null,confirmMove=true,delayMoves=false,extraRows=[]}={}){
- const elements=new Map(),timers=new Map(),calls=[],sdkCalls=[],deferred={};let timerId=0,streaming=false;
+function harness({role='host',delayArm=false,targetRole='attendee',targetId=target,duplicate=false,alerts=[],full=false,moveError=null,confirmMove=true,delayMoves=false,extraRows=[],audioMode="ready"}={}){
+ const elements=new Map(),timers=new Map(),calls=[],sdkCalls=[],deferred={},audioCalls=[];let timerId=0,streaming=false,clockOffset=0;
+ class Clock extends Date{static now(){return Date.now()+clockOffset}}
+ class MockAudio {
+   constructor(){this.state=audioMode==='blocked'?'suspended':'running';this.currentTime=0;this.destination={}}
+   async resume(){if(audioMode==='blocked')throw Error('blocked');this.state='running'}
+   async close(){this.state='closed';audioCalls.push('close')}
+   createOscillator(){return {frequency:{},connect(){},disconnect(){},start(){audioCalls.push('note')},stop(){}}}
+   createGain(){return {gain:{setValueAtTime(){},linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){},disconnect(){}}}
+ }
  const waitingIds=new Set(), pendingMoves=new Map();let names=new Map();
  const make=()=>({dataset:{},hidden:false,disabled:false,checked:false,value:'normal',textContent:'',children:[],append(...items){this.children.push(...items)},after(){},before(){},setAttribute(){},removeAttribute(){},replaceChildren(...items){this.children=items},querySelector(){return make()},focus(){},scrollIntoView(){},add(){}});
  const el=id=>{if(!elements.has(id))elements.set(id,make());return elements.get(id)};
@@ -25,11 +33,11 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
   calls.push({action,session,evidence:opts.headers['x-chatguard-evidence'],mode:opts.headers['x-chatguard-mode']});if(action==='arm'&&delayArm)await new Promise(r=>deferred.arm=r);
   return {ok:true,status:200,json:async()=>({state:action==='arm'?'Room authorized / waiting for stream':action==='stop'?'Stopped / cleared':'Public chat connected',count:action==='status'?1:0,alerts:action==='status'?alerts:[],full:action==='status'&&full})}
  };
- vm.runInNewContext(script,{document:{getElementById:el,createElement:make,createTextNode:v=>({textContent:v}),querySelector:()=>el('version')},window:{zoomSdk:sdk,addEventListener(){}},crypto:crypto.webcrypto,AbortSignal,fetch,Date,console,Option:function(){},location:{reload(){}},setTimeout(fn,ms){const n=++timerId;timers.set(n,{fn,ms});return n},clearTimeout(id){timers.delete(id)}});
- return {el,calls,sdkCalls,deferred,runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAlerts(v){alerts=v},setMoveError(v){moveError=v},setConfirmMove(v){confirmMove=v},setName(id,name){names.set(id,name)},setExtraRows(v){extraRows=v},hasTimer(ms){return [...timers.values()].some(t=>t.ms===ms)},resolveMove(id){const pending=pendingMoves.get(id);assert(pending,'no pending move '+id);pendingMoves.delete(id);pending.resolve()},rejectMove(id,code){const pending=pendingMoves.get(id);assert(pending);pendingMoves.delete(id);pending.reject({code})}};
+ vm.runInNewContext(script,{document:{getElementById:el,createElement:make,createTextNode:v=>({textContent:v}),querySelector:()=>el('version')},window:{zoomSdk:sdk,addEventListener(){},AudioContext:audioMode==='unavailable'?undefined:MockAudio},crypto:crypto.webcrypto,AbortSignal,fetch,Date:Clock,console,Option:function(){},location:{reload(){}},setTimeout(fn,ms){const n=++timerId;timers.set(n,{fn,ms});return n},clearTimeout(id){timers.delete(id)}});
+ return {el,calls,sdkCalls,deferred,audioCalls,advance(ms){clockOffset+=ms},runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAlerts(v){alerts=v},setMoveError(v){moveError=v},setConfirmMove(v){confirmMove=v},setName(id,name){names.set(id,name)},setExtraRows(v){extraRows=v},hasTimer(ms){return [...timers.values()].some(t=>t.ms===ms)},resolveMove(id){const pending=pendingMoves.get(id);assert(pending,'no pending move '+id);pendingMoves.delete(id);pending.resolve()},rejectMove(id,code){const pending=pendingMoves.get(id);assert(pending);pendingMoves.delete(id);pending.reject({code})}};
 }
 (async()=>{
- const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 17');
+ const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 18');
  host.el('action').onclick();await flush();
  host.el('chatToggle').onclick();await flush();assert.deepEqual(host.calls.map(c=>c.action),['arm']);assert.deepEqual(host.sdkCalls,['start']);
  await host.runTick(1500);await flush();assert.equal(host.el('chatState').textContent,'Public chat connected / 1 posts');assert.equal(host.calls[0].session,host.calls[1].session);assert.equal(host.calls[0].mode,'normal');
@@ -43,15 +51,20 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  const runAlert=async opts=>{const h=harness({alerts:[alert],...opts});await flush();h.el('action').onclick();await flush();h.el('autoSpam').checked=opts?.enabled!==false;h.el('saveEvidence').checked=opts?.evidence===true;h.el('chatToggle').onclick();await flush();await h.runTick(1500);await flush();return h};
  const faster=await runAlert({alerts:[{...alert,repetitions:2}]});assert.deepEqual(faster.sdkCalls,['start']);assert.match(faster.el('logExport').value,/sensitivity changed/);
  const spam=await runAlert({evidence:true});assert.equal(spam.calls[0].evidence,'1');assert.deepEqual(spam.sdkCalls,['start','move:'+target]);assert.equal(spam.el('clearAll').hidden,false);assert.equal(spam.el('level').textContent,'Caution');assert.match(spam.el('alert').textContent,/public chat alert needs review/);
+ assert.equal(spam.el('liveCount').textContent,2);assert.equal(spam.el('alertCount').textContent,1);assert.equal(spam.el('containedCount').textContent,1);
+ const history=h=>JSON.parse(h.el('logExport').value).containmentHistory;
+ assert.equal(history(spam).length,1);assert.equal(history(spam)[0].outcome,'confirmed');assert.equal(history(spam)[0].participant,'Renamed Tester');
+ assert.equal(history(spam)[0].method,'Automatic');assert.match(history(spam)[0].reason,/3 identical posts/);assert(Number.isFinite(history(spam)[0].updatedAt));
+ assert.deepEqual(spam.audioCalls,[],'sound must default off');
  await spam.runTick(3000);await flush();assert.equal(spam.el('level').textContent,'Caution');
- spam.el('clearAll').onclick();assert.equal(spam.el('level').textContent,'Normal');assert.equal(spam.el('jump').hidden,true);assert.equal(spam.el('incidentLog').hidden,false);assert.match(spam.el('logExport').value,/flagged test/);assert.match(spam.el('logExport').value,/Contained/);assert(!spam.el('logExport').value.includes(target));
+ spam.el('clearAll').onclick();assert.equal(spam.el('level').textContent,'Normal');assert.equal(spam.el('jump').hidden,true);assert.equal(spam.el('incidentLog').hidden,false);assert.match(spam.el('logExport').value,/flagged test/);assert.match(spam.el('logExport').value,/Contained/);assert(!spam.el('logExport').value.includes(target));assert.equal(spam.el('alertCount').textContent,0);assert.equal(spam.el('containedCount').textContent,1);assert.equal(history(spam).length,1);
  await spam.runTick(1500);await flush();assert.equal(spam.sdkCalls.filter(x=>x.startsWith('move:')).length,1);assert.equal(spam.el('jump').hidden,true);
- spam.el('action').onclick();await flush();assert.equal(spam.el('incidentLog').hidden,false);
+ spam.el('action').onclick();await flush();assert.equal(spam.el('incidentLog').hidden,false);assert.equal(history(spam).length,1);assert.equal(spam.el('containedCount').textContent,1);
  const disabled=await runAlert({enabled:false});assert.deepEqual(disabled.sdkCalls,['start']);assert(!disabled.el('logExport').value.includes('flagged test'));assert.equal(disabled.el('level').textContent,'Caution');assert.match(disabled.el('logExport').value,/Automatic containment disabled/);
  const notAttendee=await runAlert({targetRole:'cohost'});assert.deepEqual(notAttendee.sdkCalls,['start']);
  const noMatch=await runAlert({targetId:other});assert.deepEqual(noMatch.sdkCalls,['start']);
  const noMapping=await runAlert({alerts:[{...alert,targetUUID:undefined,mapping:'pending',senderId:1234}]});assert.deepEqual(noMapping.sdkCalls,['start']);assert.match(noMapping.el('logExport').value,/Waiting briefly/);
- noMapping.setAlerts([alert]);await noMapping.runTick(1500);await flush();assert.deepEqual(noMapping.sdkCalls,['start','move:'+target]);assert.equal(noMapping.el('logExport').value.split('3 identical posts').length,2);
+ noMapping.setAlerts([alert]);await noMapping.runTick(1500);await flush();assert.deepEqual(noMapping.sdkCalls,['start','move:'+target]);assert.equal(JSON.parse(noMapping.el('logExport').value).incidents.filter(i=>i.message.includes('3 identical posts')).length,1);
  const cleared=await runAlert({alerts:[{...alert,targetUUID:undefined,mapping:'pending'}]});cleared.el('clearAll').onclick();cleared.setAlerts([alert]);await cleared.runTick(1500);await flush();assert.deepEqual(cleared.sdkCalls,['start']);
  const switched=await runAlert({alerts:[{...alert,targetUUID:undefined,mapping:'pending'}]});switched.el('autoSpam').checked=false;switched.el('autoSpam').onchange();switched.el('autoSpam').checked=true;switched.setAlerts([alert]);await switched.runTick(1500);await flush();assert.deepEqual(switched.sdkCalls,['start']);
  const expired=await runAlert({alerts:[{...alert,at:Date.now()-16000}]});assert.deepEqual(expired.sdkCalls,['start']);
@@ -68,8 +81,8 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  row=manual.el('inbox').children[0];const button=row.children.find(x=>x.textContent==='Contain participant');assert(button&&!button.disabled);button.onclick();await flush();
  assert.deepEqual(manual.sdkCalls,['start','stop','move:'+target]);assert.match(manual.el('logExport').value,/Contained/);
  const rejected=await runAlert({moveError:'10240'});assert.match(rejected.el('logExport').value,/Zoom error 10240/);assert(!rejected.el('logExport').value.includes('raw private details'));
- rejected.setMoveError(null);choose(rejected).onclick();await flush();assert.equal(rejected.sdkCalls.filter(x=>x.startsWith('move:')).length,2);assert.match(rejected.el('logExport').value,/Contained/);
- const notConfirmed=await runAlert({confirmMove:false});assert.match(notConfirmed.el('logExport').value,/membership not yet confirmed/);assert(!notConfirmed.el('logExport').value.includes('Contained:'));
+ rejected.setMoveError(null);choose(rejected).onclick();await flush();assert.equal(rejected.sdkCalls.filter(x=>x.startsWith('move:')).length,2);assert.match(rejected.el('logExport').value,/Contained/);assert.deepEqual(history(rejected).map(r=>r.outcome),['failed','confirmed']);assert.equal(history(rejected)[1].method,'Manual');
+ const notConfirmed=await runAlert({confirmMove:false});assert.match(notConfirmed.el('logExport').value,/membership not yet confirmed/);assert(!notConfirmed.el('logExport').value.includes('Contained:'));assert.equal(notConfirmed.el('containedCount').textContent,0);assert.equal(history(notConfirmed)[0].outcome,'unverified');
  const partial=await runAlert({full:true});assert.deepEqual(partial.sdkCalls,['start']);assert.equal(partial.el('level').textContent,'Caution');assert.match(partial.el('logExport').value,/coverage is incomplete/);
  // Multiple offenders: one unresolved native confirmation blocks all later
  // move invocations; there is no generic eight-second timeout for that call.
@@ -78,7 +91,7 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  const extraRows=[{role:'attendee',screenName:'Second attendee',participantUUID:other}];
  const batch=await runAlert({alerts:[duplicateChat,second,alert],extraRows,delayMoves:true});
  assert.deepEqual(batch.sdkCalls,['start','move:'+target]);
- assert.match(batch.el('containmentProgress').textContent,/Awaiting Zoom confirmation.*1 queued/);
+ assert.match(batch.el('containmentProgress').textContent,/Awaiting Zoom confirmation.*1 queued/);assert.equal(batch.el('containedCount').textContent,0);assert.equal(batch.el('alertCount').textContent,3);assert.deepEqual(history(batch).map(r=>r.outcome),['awaiting','queued']);
  assert(!batch.hasTimer(8000),'native move must not have a generic timeout');
  assert.match(batch.el('logExport').value,/Same participant: Awaiting Zoom confirmation/);
  await batch.runTick(1500);await flush();assert.deepEqual(batch.sdkCalls,['start','move:'+target]);
@@ -86,7 +99,7 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  assert.deepEqual(batch.sdkCalls,['start','move:'+target,'move:'+other]);
  assert.match(batch.el('containmentProgress').textContent,/Awaiting Zoom confirmation/);
  batch.resolveMove(other);await flush();assert.equal(batch.el('containmentProgress').hidden,true);
- assert.equal(batch.el('logExport').value.match(/Contained:/g).length,3);
+ assert.equal(JSON.parse(batch.el('logExport').value).incidents.filter(i=>i.containmentStatus?.includes('Contained:')).length,3);assert.equal(batch.el('containedCount').textContent,2);assert.equal(history(batch).length,2);assert(history(batch).every(r=>r.outcome==='confirmed'));
  // Clearing alerts cancels queued work (but cannot retract a submitted move).
  const canceled=await runAlert({alerts:[second,alert],extraRows,delayMoves:true});
  canceled.el('clearAll').onclick();assert.match(canceled.el('logExport').value,/Queued containment canceled/);
@@ -133,9 +146,35 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  const stopped=await runAlert({alerts:[second,alert],extraRows,delayMoves:true});
  stopped.el('action').onclick();await flush();stopped.resolveMove(target);await flush();
  assert.equal(stopped.sdkCalls.filter(x=>x.startsWith('move:')).length,1);
+ // Audible alerts: explicit preview, optional enable, real alert only,
+ // rate limiting across different alerts, no chime on replay or review.
+ const audible=harness({alerts:[]});await flush();
+ audible.el('soundTest').onclick();await flush();assert.equal(audible.audioCalls.filter(x=>x==='note').length,2);assert.equal(audible.el('soundEnabled').checked,false);
+ audible.el('soundEnabled').checked=true;audible.el('soundEnabled').onchange();await flush();assert.equal(audible.el('soundStatus').textContent,'Ready');
+ audible.el('action').onclick();await flush();
+ audible.el('chatTest').onclick();assert.equal(audible.el('alertCount').textContent,0);assert.equal(audible.audioCalls.filter(x=>x==='note').length,2,'practice alert is silent');
+ audible.el('autoSpam').checked=false;audible.el('chatToggle').onclick();await flush();
+ audible.setAlerts([{...alert,mapping:'v1',targetUUID:undefined}]);await audible.runTick(1500);await flush();
+ assert.equal(audible.el('alertCount').textContent,1);assert.equal(audible.audioCalls.filter(x=>x==='note').length,4);
+ await audible.runTick(3000);await flush();await audible.runTick(1500);await flush();
+ assert.equal(audible.audioCalls.filter(x=>x==='note').length,4,'no replay or polling chime');
+ audible.setAlerts([{...second,mapping:'v1',targetUUID:undefined}]);await audible.runTick(1500);await flush();
+ assert.equal(audible.audioCalls.filter(x=>x==='note').length,4,'new alerts rate-limited');
+ audible.advance(3000);audible.setAlerts([{...duplicateChat,at:Date.now()+3000,mapping:'v1',targetUUID:undefined}]);await audible.runTick(1500);await flush();
+ assert.equal(audible.audioCalls.filter(x=>x==='note').length,6);
+ audible.el('soundEnabled').checked=false;audible.el('soundEnabled').onchange();await flush();
+ audible.advance(3000);audible.setAlerts([{...alert,id:'d'.repeat(32),at:Date.now()+6000,mapping:'v1',targetUUID:undefined}]);await audible.runTick(1500);await flush();assert.equal(audible.audioCalls.filter(x=>x==='note').length,6);
+ audible.el('clearAll').onclick();assert.equal(audible.el('alertCount').textContent,0);
+ const blockedSound=harness({audioMode:'blocked'});await flush();blockedSound.el('soundEnabled').checked=true;blockedSound.el('soundEnabled').onchange();await flush();assert.match(blockedSound.el('soundStatus').textContent,/unavailable/);assert.deepEqual(blockedSound.audioCalls,[]);
+ const lost=await runAlert({delayMoves:true});lost.el('soundEnabled').checked=true;lost.el('soundEnabled').onchange();await flush();
+ lost.setRole('attendee');await lost.runTick(3000);await flush();
+ assert.equal(lost.el('host').hidden,true);assert.equal(lost.el('historyList').children.length,0);assert.equal(lost.el('logExport').value,'');assert.equal(lost.el('containedCount').textContent,0);assert(lost.audioCalls.includes('close'));
+ lost.resolveMove(target);await flush();assert.equal(lost.el('historyList').children.length,0);assert.equal(lost.el('containedCount').textContent,0);
+ console.log('PASS containment ledger: verified names/outcomes, separate attempts, deduped confirmed move count, clear/stop retention, host-access loss cleanup.');
+ console.log('PASS live counters and audible alerts: real alert-only, optional preview, throttled chime, no replay/practice sound, blocked audio fallback and opt-out.');
  console.log('PASS shared FIFO: simultaneous chat/rename, cross-detector UUID dedup, native confirmation serialization, opt-out/clear/stop cancellation, live role rechecks, unverified pause and explicit resume.');
  console.log('PASS manual selection retained through identity expiry and pilot stop; SDK error code and actual confirmation tested.');
  console.log('PASS chat Caution survives roster polling and clears after review; blocked automation visibly explained.');
  console.log('PASS late mapping with no duplicate alert, cleared/disabled/expired/V1 refusal; automatic spam containment, renamed unique UUID, host/cohost/unknown rejection, partial coverage refusal, preference, evidence opt-in, archive and log across stop, replay refusal');
- console.log('PASS Development 17 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
+ console.log('PASS Development 18 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -44,18 +44,25 @@ async function main(){
  const noOverflow=async()=>assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal overflow');
  await tier('Normal','rgb(11, 32, 38)');
  assert.equal(await page.locator('#roomCard').evaluate(el=>el.open),false);
+ assert.equal(await page.locator('#liveCount').textContent(),'1');
+ assert.equal(await page.locator('#alertCount').textContent(),'0');
+ assert.equal(await page.locator('#containedCount').textContent(),'0');
+ assert(await page.locator('#containmentHistory summary').isVisible());
  for(const width of [320,350,480]){await page.setViewportSize({width,height:850});await noOverflow()}
  await page.setViewportSize({width:350,height:850});await shot('normal-sidebar');
  // A real mocked receiver alert, not CSS or direct DOM mutation.
  await page.evaluate(()=>{document.querySelector('#autoSpam').checked=false;window.alerts=[{id:'a'.repeat(32),label:'Guest 1',at:Date.now(),span:1800,repetitions:3,mapping:'v1'}]});
  await page.locator('#chatToggle').click();
  await tier('Caution','rgb(89, 69, 22)');
+ assert.equal(await page.locator('#alertCount').textContent(),'1');
+ assert.equal(await page.locator('#containedCount').textContent(),'0');
  const jump=await page.locator('#jump').boundingBox(),clear=await page.locator('#clearAll').boundingBox();
  assert(Math.abs(jump.y+jump.height/2-(clear.y+clear.height/2))<2,'Clear all must sit alongside Review alerts');
  assert(clear.width<jump.width);
  await shot('caution-sidebar');
  await page.locator('#jump').click();assert(await page.locator('#review').evaluate(el=>el.open));
  await page.locator('#clearAll').click();await tier('Normal','rgb(11, 32, 38)');
+ assert.equal(await page.locator('#alertCount').textContent(),'0');
  assert(await page.locator('#incidentLog').isVisible());assert(!(await page.locator('#review').isVisible()));
  await page.locator('#chatToggle').click();
  // Trigger roster signals using the same real tracker as production.
