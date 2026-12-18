@@ -41,7 +41,7 @@ module.exports=async function(req,res){
   if(!Number.isSafeInteger(count)||count<0||typeof state!=='string'||!Array.isArray(alerts)||typeof full!=='boolean')return fail(502);
   res.setHeader('Content-Type','application/json');
   const diag={};
-  for(const k of ['protocol','reportedProtocol','identityEvents','chatIdentityEvents','mappings','rejected','conflicts'])if(Number.isSafeInteger(diagnostics?.[k])&&diagnostics[k]>=0&&diagnostics[k]<=9999)diag[k]=diagnostics[k];
+  for(const k of ['protocol','reportedProtocol','identityEvents','chatIdentityEvents','identityMedia','mappings','rejected','conflicts'])if(Number.isSafeInteger(diagnostics?.[k])&&diagnostics[k]>=0&&diagnostics[k]<=9999)diag[k]=diagnostics[k];
   res.end(JSON.stringify({count,state,full,diagnostics:diag,mode:['high','normal','low'].includes(activeMode)?activeMode:undefined,alerts:alerts.slice(0,8).map(({label,at,span,delay,id,targetUUID,evidence,mapping,senderId,repetitions})=>{
     const out={label,at,span,delay};
     if([2,3,4].includes(repetitions))out.repetitions=repetitions;
