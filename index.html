@@ -1,28 +1,68 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Serenity Shield | Host dashboard</title><link rel="stylesheet" href="style.css">
-<script defer src="https://appssdk.zoom.us/sdk.js"></script><script defer src="check.js"></script><link rel="icon" href="/dove.png"></head>
-<body><main><header><img src="/dove.png" width="40" height="40" alt="">Serenity Shield</header>
-<section id="control"><small>DEVELOPMENT / 16</small><h1 id="state" role="status">Checking Zoom…</h1>
-<p id="note">Waiting for a meeting.</p><button id="action" disabled>Connecting…</button>
-<div id="host" hidden>
-<div class="emergency"><button id="drill" disabled>Emergency lockdown</button><p id="result" role="status">Ready — no meeting controls changed.</p>
-<details id="emergencyHelp"><summary>Full suspension in Zoom</summary>
-<p>Open <strong>Host tools</strong> in the Zoom meeting toolbar. Choose <strong>Lock Meeting</strong> to block new arrivals, or <strong>Suspend Participant Activities</strong> for a full interruption. Confirm in Zoom. Restore permissions and unlock entry there when ready.</p></details></div>
-<div hidden id="panel">
-<div id="alertCard"><div id="overview"><h2 id="level"></h2><p id="alert" role="status"></p></div><div id="alertActions" class="alertActions" hidden><button id="jump" hidden>Review alerts</button><button id="clearAll" hidden aria-label="Clear all alerts, keep incident log">Clear all</button></div>
-<p id="containmentProgress" role="status" hidden></p><button id="resumeContainment" hidden title="Only resume after checking that the previous Zoom confirmation is closed">Resume queue after checking Zoom</button>
-<details id="review" hidden><summary id="summary">Alert review</summary><p>Confirm waiting-room requests in Zoom. Reviewing or clearing an alert cancels its queued request, not a request already sent to Zoom.</p><ol id="inbox"></ol><button id="clearDone">Clear reviewed</button></details></div>
-<div id="roomCard" aria-label="Room activity"><h2>Room activity</h2><div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div><div id="signals"></div></div>
-<section id="chat" aria-label="ChatGuard"><div class="chatHead"><h2>Public chat</h2><strong id="chatState" role="status">Off</strong></div>
-<button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p>
-<details><summary>Chat test tools</summary><p id="chatDiag" aria-live="polite">Identity diagnostics will appear after connecting.</p><button id="chatTest">Simulate 3 repeated posts</button></details></section>
-<details id="recentActivity" class="secondary"><summary>Recent activity</summary><ol id="feed"></ol></details>
-</div>
-<details id="incidentLog" class="secondary" hidden><summary id="logSummary">Incident log</summary><p id="logNotice"></p><ol id="logList"></ol><button id="downloadLog">Download incident log</button><button id="showLog">Copy log</button><textarea id="logExport" rows="8" readonly hidden aria-label="Incident log text"></textarea></details>
-<details id="settings" class="secondary"><summary>Settings &amp; information</summary><label for="mode">Alert sensitivity</label><select id="mode"><option value="normal">Standard</option><option value="high">High</option><option value="low">Low</option></select><p id="rules"></p>
-<label class="setting"><input type="checkbox" id="autoSpam" checked> Automatically contain repeated public chat spam</label><p>Moves a uniquely verified attendee to the waiting room. Never targets hosts or co-hosts. Private beta; messages are not deleted.</p><p id="chatRule">3 identical public posts in 5 seconds.</p>
-<label class="setting"><input type="checkbox" id="autoRename" disabled> Automatically contain repeated renames</label>
-<label class="setting"><input type="checkbox" id="saveEvidence"> Save flagged public chat in the incident log</label><p>Enable before starting the chat pilot, with participant notice and consent. No private chat or video is captured. Use Zoom’s recording controls for video.</p>
-<footer>Activity stays in memory. Brief changes between checks may be missed. Clear alerts without deleting the incident log; download before closing.</footer></details>
-</div></section></main></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Serenity Shield | Host dashboard</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="https://appssdk.zoom.us/sdk.js"></script>
+  <script defer src="check.js"></script>
+  <link rel="icon" href="/dove.png">
+</head>
+<body>
+<main>
+  <header class="brand"><div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div><small data-build>DEVELOPMENT / 17</small></header>
+  <section id="control">
+    <div class="monitor">
+      <div class="monitorCopy"><h1 id="state" role="status">Checking Zoom…</h1><p id="note">Waiting for a meeting.</p></div>
+      <button id="action" disabled>Connecting…</button>
+    </div>
+    <div id="host" hidden>
+      <div hidden id="panel">
+        <section id="alertCard" aria-label="Room status and alerts">
+          <div id="overview">
+            <div class="statusLabel"><span class="statusDot" aria-hidden="true"></span>Room status</div>
+            <h2 id="level" role="status"></h2>
+            <p id="alert" role="status"></p>
+          </div>
+          <div id="alertActions" class="alertActions" hidden><button id="jump" hidden>Review alerts</button><button id="clearAll" hidden aria-label="Clear all alerts, keep incident log">Clear all</button></div>
+          <p id="containmentProgress" role="status" hidden></p>
+          <button id="resumeContainment" hidden title="Only resume after checking that the previous Zoom confirmation is closed">Resume queue after checking Zoom</button>
+          <details id="review" hidden><summary id="summary">Alert review</summary>
+            <p>Confirm waiting-room requests in Zoom. Reviewing or clearing an alert cancels its queued request, not a request already sent to Zoom.</p>
+            <ol id="inbox"></ol><button id="clearDone">Clear reviewed</button>
+          </details>
+        </section>
+      </div>
+      <section class="emergency card" aria-label="Emergency controls">
+        <button id="drill" disabled aria-describedby="lockdownDescription">Emergency lockdown</button>
+        <p id="lockdownDescription">Mute, camera-off requests and waiting room. Not full suspension.</p>
+        <p id="result" role="status">Ready — no meeting controls changed.</p>
+        <details id="emergencyHelp"><summary>Full suspension in Zoom</summary>
+          <p>Open <strong>Host tools</strong> in Zoom and select <strong>Suspend Participant Activities</strong> (under Participants in some clients). Confirm in Zoom. Chat and sharing remain available after Serenity Shield’s partial lockdown; participants may restart media.</p>
+          <p>Use <strong>Lock Meeting</strong> to block new arrivals. Restore permissions and unlock entry in Zoom when ready.</p>
+        </details>
+      </section>
+        <section id="chat" hidden class="card" aria-label="ChatGuard">
+          <div class="chatHead"><h2>Public chat</h2><strong id="chatState" role="status">Off</strong></div>
+          <button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p>
+          <details><summary>Chat test tools</summary><p id="chatDiag" aria-live="polite">Identity diagnostics will appear after connecting.</p><button id="chatTest">Simulate 3 repeated posts</button></details>
+        </section>
+        <details id="roomCard" hidden class="card" aria-label="Room activity">
+          <summary>Room activity</summary>
+          <div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div>
+          <div id="signals"></div>
+          <details id="recentActivity"><summary>Recent activity</summary><ol id="feed"></ol></details>
+        </details>
+      <details id="incidentLog" class="card secondary" hidden><summary id="logSummary">Incident log</summary><p id="logNotice"></p><ol id="logList"></ol><button id="downloadLog">Download incident log</button><button id="showLog">Copy log</button><textarea id="logExport" rows="8" readonly hidden aria-label="Incident log text"></textarea></details>
+      <details id="settings" class="card secondary"><summary>Settings &amp; information</summary>
+        <label for="mode">Alert sensitivity</label><select id="mode"><option value="normal">Standard</option><option value="high">High</option><option value="low">Low</option></select><p id="rules"></p>
+        <label class="setting"><input type="checkbox" id="autoSpam" checked> Automatically contain repeated public chat spam</label><p>Moves a uniquely verified attendee to the waiting room. Never targets hosts or co-hosts. Private beta; messages are not deleted.</p><p id="chatRule">3 identical public posts in 5 seconds.</p>
+        <label class="setting"><input type="checkbox" id="autoRename" disabled> Automatically contain repeated renames</label>
+        <label class="setting"><input type="checkbox" id="saveEvidence"> Save flagged public chat in the incident log</label><p>Enable before starting the chat pilot, with participant notice and consent. No private chat or video is captured. Use Zoom’s recording controls for video.</p>
+        <footer>Activity stays in memory. Brief changes between checks may be missed. Clear alerts without deleting the incident log; download before closing.</footer>
+      </details>
+    </div>
+  </section>
+</main>
+</body>
+</html>

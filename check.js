@@ -143,7 +143,15 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('main>section>small').textContent='DEVELOPMENT / 16';
+  document.querySelector('[data-build]').textContent='DEVELOPMENT / 17';
+  // Keep room activity tucked away in the sidebar, but open it in the dashboard.
+  if(typeof window.matchMedia==='function'){
+    const wide=window.matchMedia('(min-width: 720px)');
+    const sync=()=>{el('roomCard').open=wide.matches;el('recentActivity').open=wide.matches};
+    sync();
+    if(typeof wide.addEventListener==='function')wide.addEventListener('change',sync);
+    else if(typeof wide.addListener==='function')wide.addListener(sync);
+  }
   let unsupported=new Set();
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
@@ -357,7 +365,7 @@ else {
    }));
    if(el('logExport').hidden===false)el('logExport').value=logText();
   }
-  function logText(){return JSON.stringify({app:'Serenity Shield',build:16,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse()},null,2)}
+  function logText(){return JSON.stringify({app:'Serenity Shield',build:17,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse()},null,2)}
   el('clearDone').onclick=()=>{queue.clear();renderQueue()};
   el('clearAll').onclick=()=>{queue.archiveAll();renderQueue();el('review').open=false;};
   el('showLog').onclick=()=>{const t=el('logExport');t.hidden=!t.hidden;if(!t.hidden){t.value=logText();t.focus();t.select?.()}};
@@ -652,7 +660,7 @@ function reset(title,note,host=false) {
     clearChat();
     containmentRoster=[]; containmentHost=''; if(host)queue.resetActive();else queue=reviewQueue(); renderQueue(); el("review").open=false; scan=tracker(); roomReport={tier:0,flags:[],people:[]}; write("signals",""); write("level",""); clearTimeout(timer); running=false; previous=null; log=[]; events=[];
     totals={joins:0,leaves:0,names:0};
-    el('panel').hidden=true; el('host').hidden=!host;
+    el('panel').hidden=true; el('roomCard').hidden=true; el('chat').hidden=true; el('host').hidden=!host;
     write('state',title); write('note',note); write('alert',''); write('count','-');
     keys.forEach(k=>write(k,0)); write('feed','No activity recorded.');
     write('result','Ready — no meeting controls changed.'); el('drill').disabled=!host||emergencyBusy;
@@ -685,7 +693,7 @@ function reset(title,note,host=false) {
         if(changes.length)events=[stamp+' - '+changes.join(', '),...events].slice(0,5);
         if(events.length)el('feed').replaceChildren(...events.map(t=>{const li=document.createElement('li');li.textContent=t;return li}));
         keys.forEach(k=>write(k,totals[k]+=delta[k]));
-        write('count',next.size); el('panel').hidden=false;
+        write('count',next.size); el('panel').hidden=false; el('roomCard').hidden=false; el('chat').hidden=false;
         roomReport=report; display(roomReport); if(queue.update(report,stamp))renderQueue();
         void automaticRename(report);
         write('state','Monitoring this room'); write('note','Updated '+stamp+' - Totals since start');
@@ -694,12 +702,6 @@ function reset(title,note,host=false) {
     } catch {if(token===generation)reset('Monitoring stopped','Could not verify the host or participant list. Check Zoom permissions and retry.')}
   }
   const lockdown=el('drill'), result=el('result');
-  const emergencyHelp=el('emergencyHelp');
-  const warning=document.createElement('p');
-  warning.textContent='Mutes other participants, requests cameras off, and enables the waiting room. Chat and sharing stay available; participants may restart media. Full suspension: Host tools → Participants → Suspend participant activities; confirm in Zoom.';
-  warning.id='lockdownDescription';
-  lockdown.textContent='Emergency lockdown';lockdown.setAttribute('aria-describedby','lockdownDescription');
-  emergencyHelp.before(lockdown,warning,result);
   let emergencyBusy=false;
   lockdown.onclick=async()=>{
    if(emergencyBusy||el('host').hidden)return;
