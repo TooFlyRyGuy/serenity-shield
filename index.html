@@ -12,12 +12,13 @@
 <main>
   <header class="brand">
     <div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div>
-    <span class="brandActions"><small data-build>DEVELOPMENT / 22</small>
+    <span class="brandActions"><small data-build>DEVELOPMENT / 23</small>
       <button id="announcementToggle" type="button" class="iconButton" aria-label="App announcements" title="App announcements" aria-controls="announcements" aria-expanded="false"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span id="announcementDot" class="notificationDot" hidden aria-hidden="true"></span></button>
       <button id="settingsToggle" type="button" class="iconButton" hidden aria-label="Settings" title="Settings" aria-controls="settings" aria-expanded="false"><span aria-hidden="true" class="gearGlyph">⚙︎</span></button>
     </span>
     <section id="announcements" class="headerPanel card" hidden aria-label="App announcements">
       <div class="headerPanelTitle"><h2>App announcements</h2><button id="announcementClose" class="iconButton" type="button" aria-label="Close announcements">×</button></div>
+      <article><strong>Development 23</strong><p>Experimental AudioGuard level alerts, a meeting security summary, and a developer feedback link. Audio requires opt-in and authorization.</p></article>
       <article><strong>Development 22</strong><p>Audible alerts are enabled by default. Settings and release announcements are now available from the header.</p></article>
       <article><strong>Development 21</strong><p>Possible coordinated disruption detection raises Warning or Critical when multiple verified attendees trigger qualifying security alerts.</p></article>
     </section>
@@ -30,8 +31,9 @@
         <label class="setting"><input type="checkbox" id="coordinationEnabled" checked> Detect possible coordinated disruption</label><p>Warning for two distinct verified attendees, Critical for three or more, with qualifying spam, repeated renames or reentry in 30 seconds. Alerts only; no automatic room-wide lockdown.</p>
         <label class="setting"><input type="checkbox" id="autoSpam" checked> Automatically contain repeated public chat spam</label><p>Moves a uniquely verified attendee to the waiting room. Never targets hosts or co-hosts. Private beta; messages are not deleted.</p><p id="chatRule">3 identical public posts in 5 seconds.</p>
         <label class="setting"><input type="checkbox" id="autoRename" checked> Automatically contain repeated renames</label><p>Applies when the verified private chat pilot is connected. Zoom confirmation is still required.</p>
+        <label class="setting"><input type="checkbox" id="audioEnabled"> AudioGuard beta — detect sustained loud audio</label><p>Private test only. Enable before starting the public chat pilot, with participant notice and consent. Analyzes levels in memory; no audio recording, transcript, or automatic muting. Requires the additional Zoom audio permission.</p>
         <label class="setting"><input type="checkbox" id="saveEvidence" checked> Save flagged public chat in the incident log</label><p>On by default. Notify participants and obtain appropriate consent before starting the pilot. Turn off before starting if you do not want flagged text saved. No private chat or video is captured.</p>
-        <footer>Activity stays in memory. Brief changes between checks may be missed. Clear alerts without deleting the incident log; download before closing.</footer>
+        <footer>Activity stays in memory. Brief changes between checks may be missed. Clear alerts without deleting the incident log; download before closing. <a href="mailto:ryanrobertlee@gmail.com?subject=Serenity%20Shield%20feedback">Report a bug or suggest a feature</a></footer>
       </section>
   </header>
   <section id="control">
@@ -76,7 +78,7 @@
         <section id="chat" hidden class="card" aria-label="ChatGuard">
           <div class="chatHead"><h2>Public chat</h2><strong id="chatState" role="status">Off</strong></div>
           <p id="evidenceNotice" class="evidenceNotice">Saves flagged public chat only. Notify participants and obtain consent before starting; opt out in Settings.</p>
-          <button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p>
+          <button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p><p class="audioState">AudioGuard beta: <strong id="audioState" role="status">Off</strong></p>
           <details><summary>Chat test tools</summary><p id="chatDiag" aria-live="polite">Identity diagnostics will appear after connecting.</p><button id="chatTest">Simulate 3 repeated posts</button></details>
         </section>
       </div>
@@ -92,7 +94,7 @@
         <ol id="historyList"></ol>
         <p>To readmit someone, use Zoom’s waiting room. A confirmed move is not proof that a participant is still waiting.</p>
       </details>
-      <details id="incidentLog" class="card secondary" hidden><summary id="logSummary">Incident log</summary><p id="logNotice"></p><ol id="logList"></ol><button id="downloadLog">Download incident log</button><button id="showLog">Copy log</button><textarea id="logExport" rows="8" readonly hidden aria-label="Incident log text"></textarea></details>
+      <details id="incidentLog" class="card secondary" hidden><summary id="logSummary">Incident log</summary><div class="meetingSummary"><h2>Meeting security summary</h2><p id="meetingSummary"></p><p id="summarySeverity"></p><p>Totals since opening this app. Retained alerts exclude practice tests.</p></div><p id="logNotice"></p><ol id="logList"></ol><button id="downloadLog">Download incident log</button><button id="showLog">Copy log</button><textarea id="logExport" rows="8" readonly hidden aria-label="Incident log text"></textarea></details>
 
       </div>
     </div>

@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('nod
 const script=fs.readFileSync(require('node:path').join(__dirname,'check.js'),'utf8');
 const flush=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r))};
 const target='00000000-0000-4000-8000-000000000001',other='00000000-0000-4000-8000-000000000002';
-function harness({role='host',delayArm=false,targetRole='attendee',targetId=target,duplicate=false,alerts=[],full=false,moveError=null,confirmMove=true,delayMoves=false,extraRows=[],audioMode="ready",viewport=null}={}){
+function harness({role='host',delayArm=false,targetRole='attendee',targetId=target,duplicate=false,alerts=[],full=false,moveError=null,confirmMove=true,delayMoves=false,extraRows=[],audioMode="ready",viewport=null,audioAlerts=[],audioState="active"}={}){
  const elements=new Map(),timers=new Map(),calls=[],sdkCalls=[],deferred={},audioCalls=[];let timerId=0,streaming=false,clockOffset=0;
  class Clock extends Date{static now(){return Date.now()+clockOffset}}
  class MockAudio {
@@ -40,11 +40,11 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  const fetch=async(url,opts)=>{
   assert.equal(url,'/api/chatguard');assert.equal(opts.headers['x-zoom-context'],'zoom-signed-context');
   const action=opts.headers['x-chatguard-action'],session=opts.headers['x-chatguard-session'];assert.match(session,/^[a-f0-9]{32}$/);
-  calls.push({action,session,evidence:opts.headers['x-chatguard-evidence'],mode:opts.headers['x-chatguard-mode']});if(action==='arm'&&delayArm)await new Promise(r=>deferred.arm=r);
-  return {ok:true,status:200,json:async()=>({state:action==='arm'?'Room authorized / waiting for stream':action==='stop'?'Stopped / cleared':'Public chat connected',count:action==='status'?1:0,alerts:action==='status'?alerts:[],full:action==='status'&&full})}
+  calls.push({action,session,evidence:opts.headers['x-chatguard-evidence'],mode:opts.headers['x-chatguard-mode'],audio:opts.headers['x-audioguard']});if(action==='arm'&&delayArm)await new Promise(r=>deferred.arm=r);
+  return {ok:true,status:200,json:async()=>({state:action==='arm'?'Room authorized / waiting for stream':action==='stop'?'Stopped / cleared':'Public chat connected',count:action==='status'?1:0,alerts:action==='status'?alerts:[],full:action==='status'&&full,audioState:action==='status'?audioState:'waiting',audioAlerts:action==='status'?audioAlerts:[]})}
  };
  vm.runInNewContext(script,{document:{getElementById:el,createElement:make,createTextNode:v=>({textContent:v}),querySelector:()=>el('version')},window:{zoomSdk:sdk,addEventListener(){},matchMedia,AudioContext:audioMode==='unavailable'?undefined:MockAudio},crypto:crypto.webcrypto,AbortSignal,fetch,Date:Clock,console,Option:function(){},location:{reload(){}},setTimeout(fn,ms){const n=++timerId;timers.set(n,{fn,ms});return n},clearTimeout(id){timers.delete(id)}});
- return {el,calls,sdkCalls,deferred,audioCalls,resize,advance(ms){clockOffset+=ms},runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAlerts(v){alerts=v},setMoveError(v){moveError=v},setConfirmMove(v){confirmMove=v},setName(id,name){names.set(id,name)},setExtraRows(v){extraRows=v},hasTimer(ms){return [...timers.values()].some(t=>t.ms===ms)},resolveMove(id){const pending=pendingMoves.get(id);assert(pending,'no pending move '+id);pendingMoves.delete(id);pending.resolve()},rejectMove(id,code){const pending=pendingMoves.get(id);assert(pending);pendingMoves.delete(id);pending.reject({code})}};
+ return {el,calls,sdkCalls,deferred,audioCalls,resize,advance(ms){clockOffset+=ms},runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAlerts(v){alerts=v},setAudioAlerts(v){audioAlerts=v},setAudioState(v){audioState=v},setMoveError(v){moveError=v},setConfirmMove(v){confirmMove=v},setName(id,name){names.set(id,name)},setExtraRows(v){extraRows=v},hasTimer(ms){return [...timers.values()].some(t=>t.ms===ms)},resolveMove(id){const pending=pendingMoves.get(id);assert(pending,'no pending move '+id);pendingMoves.delete(id);pending.resolve()},rejectMove(id,code){const pending=pendingMoves.get(id);assert(pending);pendingMoves.delete(id);pending.reject({code})}};
 }
 (async()=>{
  const header=harness();await flush();assert.equal(header.el('settingsToggle').hidden,false);assert.equal(header.el('settings').hidden,true);assert.equal(header.el('announcements').hidden,true);assert.equal(header.el('announcementDot').hidden,false);
@@ -54,7 +54,7 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  header.el('settingsToggle').onclick();assert.equal(header.el('soundEnabled').checked,false);header.el('settingsClose').onclick();assert.equal(header.el('settings').hidden,true);
  const noHost=harness({role:'attendee'});await flush();assert.equal(noHost.el('settingsToggle').hidden,true);noHost.el('settingsToggle').onclick();assert.equal(noHost.el('settings').hidden,true);
  console.log('PASS header settings and release announcements: hidden by default, mutually exclusive, preference retained, Escape, seen marker and host-only settings');
- const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 22');
+ const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 23');
  assert.equal(host.el('soundEnabled').checked,true);assert.match(host.el('soundStatus').textContent,/starts with monitoring/);assert.deepEqual(host.audioCalls,[]);
  assert.equal(host.el('saveEvidence').checked,true);
  assert.equal(host.el('autoRename').checked,true);
@@ -72,6 +72,16 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  race.el('chatToggle').onclick();await flush();assert.deepEqual(race.calls.map(c=>c.action),['arm','stop']);race.deferred.arm();await flush();assert.deepEqual(race.calls.map(c=>c.action),['arm','stop','stop']);assert.equal(race.sdkCalls.length,0);
  const alert={id:'a'.repeat(32),label:'Guest 1',at:Date.now(),span:5000,delay:0,repetitions:3,targetUUID:target,mapping:'verified',evidence:{text:'flagged test',repetitions:3,truncated:false}};
  const runAlert=async opts=>{const h=harness({alerts:[alert],...opts});await flush();h.el('action').onclick();await flush();h.el('autoSpam').checked=opts?.enabled!==false;if(opts?.evidence!==undefined){h.el('saveEvidence').checked=opts.evidence;h.el('saveEvidence').onchange();}h.el('chatToggle').onclick();await flush();await h.runTick(1500);await flush();return h};
+ const audioAlert={id:'8'.repeat(32),at:Date.now(),duration:2000,levelDb:-7,source:'microphone',mapping:'verified',targetUUID:target};
+ const audioPilot=harness({audioAlerts:[audioAlert]});await flush();assert.equal(audioPilot.el('audioEnabled').checked,false);audioPilot.el('action').onclick();await flush();audioPilot.el('audioEnabled').checked=true;
+ audioPilot.el('chatToggle').onclick();await flush();assert.equal(audioPilot.calls[0].audio,'1');assert.equal(audioPilot.el('audioEnabled').disabled,true);await audioPilot.runTick(1500);await flush();
+ assert.equal(audioPilot.el('audioState').textContent,'Level monitoring active');assert.equal(audioPilot.el('level').textContent,'Caution');assert.match(audioPilot.el('alert').textContent,/high audio level alert needs review/);
+ assert.match(audioPilot.el('logExport').value,/AudioGuard.*sustained high/);assert.match(audioPilot.el('logExport').value,/Verified source: Renamed Tester/);assert(!audioPilot.el('logExport').value.includes(target));assert.deepEqual(audioPilot.sdkCalls,['start']);
+ assert.match(audioPilot.el('meetingSummary').textContent,/1 retained alerts.*1 active.*0 confirmed/);audioPilot.advance(10000);audioPilot.el('clearAll').onclick();assert.equal(audioPilot.el('level').textContent,'Normal');assert.match(audioPilot.el('meetingSummary').textContent,/1 retained alerts.*0 active/);await audioPilot.runTick(1500);await flush();assert.equal(audioPilot.el('alertCount').textContent,0);
+ audioPilot.el('action').onclick();await flush();assert.match(audioPilot.el('meetingSummary').textContent,/0m 10s.*1 retained alerts/);assert.equal(audioPilot.el('audioEnabled').disabled,false);assert.equal(audioPilot.el('audioState').textContent,'Off');assert.equal(JSON.parse(audioPilot.el('logExport').value).summary.retainedAlerts,1);
+ const noAudioPilot=await runAlert({audioAlerts:[audioAlert],alerts:[]});assert.equal(noAudioPilot.calls[0].audio,'0');assert.equal(noAudioPilot.el('audioState').textContent,'Off');assert.equal(noAudioPilot.el('alertCount').textContent,0);assert(!noAudioPilot.el('logExport').value.includes('AudioGuard'));
+ const badAudio=harness({audioState:'unavailable'});await flush();badAudio.el('action').onclick();await flush();badAudio.el('audioEnabled').checked=true;badAudio.el('chatToggle').onclick();await flush();await badAudio.runTick(1500);await flush();assert.equal(badAudio.el('audioState').textContent,'Audio unavailable — check scope');assert.match(badAudio.el('chatState').textContent,/Public chat connected/);
+ console.log('PASS AudioGuard UI and meeting summary: default off, explicit consent opt-in, alert only, verified source, clear and retention, no replay, export, stop, unavailable scope isolates chat');
  const faster=await runAlert({alerts:[{...alert,repetitions:2}]});assert.deepEqual(faster.sdkCalls,['start']);assert.match(faster.el('logExport').value,/sensitivity changed/);
  const spam=await runAlert({});assert.equal(spam.calls[0].evidence,'1');assert.deepEqual(spam.sdkCalls,['start','move:'+target]);assert.equal(spam.el('clearAll').hidden,false);assert.equal(spam.el('level').textContent,'Caution');assert.match(spam.el('alert').textContent,/public chat alert needs review/);
  assert.equal(spam.el('liveCount').textContent,2);assert.equal(spam.el('alertCount').textContent,1);assert.equal(spam.el('containedCount').textContent,1);
@@ -263,5 +273,5 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  console.log('PASS manual selection retained through identity expiry and pilot stop; SDK error code and actual confirmation tested.');
  console.log('PASS chat Caution survives roster polling and clears after review; blocked automation visibly explained.');
  console.log('PASS late mapping with no duplicate alert, cleared/disabled/expired/V1 refusal; automatic spam containment, renamed unique UUID, host/cohost/unknown rejection, partial coverage refusal, preference, evidence opt-in, archive and log across stop, replay refusal');
- console.log('PASS Development 22 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
+ console.log('PASS Development 23 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
 })().catch(e=>{console.error(e);process.exitCode=1});

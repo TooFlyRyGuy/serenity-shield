@@ -155,3 +155,5 @@ footer{font-size:11px;color:var(--muted);border-top:1px solid var(--line);paddin
 .headerPanel article p{font-size:12px}
 #settings>p{font-size:12px}
 @media(max-width:370px){.brand>div{font-size:15px;gap:5px}.brand img{width:27px;height:27px}.brandActions{gap:4px}.brandActions small{font-size:8px}.iconButton{width:30px;height:30px;min-height:30px}}
+
+.audioState{font-size:11px}.audioState strong{color:var(--text)}.meetingSummary{border:1px solid var(--line);border-radius:8px;background:var(--inset);padding:8px;margin:6px 0}.meetingSummary p{font-size:12px}#settings footer a{color:var(--accent);display:block;margin-top:8px;font-weight:600}
