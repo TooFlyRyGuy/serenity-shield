@@ -28,7 +28,7 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  return {el,calls,sdkCalls,deferred,runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAlerts(v){alerts=v}};
 }
 (async()=>{
- const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 13');
+ const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 14');
  host.el('action').onclick();await flush();
  host.el('chatToggle').onclick();await flush();assert.deepEqual(host.calls.map(c=>c.action),['arm']);assert.deepEqual(host.sdkCalls,['start']);
  await host.runTick(1500);await flush();assert.equal(host.el('chatState').textContent,'Public chat connected / 1 posts');assert.equal(host.calls[0].session,host.calls[1].session);assert.equal(host.calls[0].mode,'normal');
@@ -41,11 +41,12 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  const alert={id:'a'.repeat(32),label:'Guest 1',at:Date.now(),span:5000,delay:0,targetUUID:target,mapping:'verified',evidence:{text:'flagged test',repetitions:3,truncated:false}};
  const runAlert=async opts=>{const h=harness({alerts:[alert],...opts});await flush();h.el('action').onclick();await flush();h.el('autoSpam').checked=opts?.enabled!==false;h.el('saveEvidence').checked=opts?.evidence===true;h.el('chatToggle').onclick();await flush();await h.runTick(1500);await flush();return h};
  const faster=await runAlert({alerts:[{...alert,repetitions:2}]});assert.deepEqual(faster.sdkCalls,['start']);assert.match(faster.el('logExport').value,/sensitivity changed/);
- const spam=await runAlert({evidence:true});assert.equal(spam.calls[0].evidence,'1');assert.deepEqual(spam.sdkCalls,['start','move:'+target]);assert.equal(spam.el('clearAll').hidden,false);
- spam.el('clearAll').onclick();assert.equal(spam.el('jump').hidden,true);assert.equal(spam.el('incidentLog').hidden,false);assert.match(spam.el('logExport').value,/flagged test/);assert.match(spam.el('logExport').value,/Contained/);assert(!spam.el('logExport').value.includes(target));
+ const spam=await runAlert({evidence:true});assert.equal(spam.calls[0].evidence,'1');assert.deepEqual(spam.sdkCalls,['start','move:'+target]);assert.equal(spam.el('clearAll').hidden,false);assert.equal(spam.el('level').textContent,'Caution');assert.match(spam.el('alert').textContent,/public chat alert needs review/);
+ await spam.runTick(3000);await flush();assert.equal(spam.el('level').textContent,'Caution');
+ spam.el('clearAll').onclick();assert.equal(spam.el('level').textContent,'Normal');assert.equal(spam.el('jump').hidden,true);assert.equal(spam.el('incidentLog').hidden,false);assert.match(spam.el('logExport').value,/flagged test/);assert.match(spam.el('logExport').value,/Contained/);assert(!spam.el('logExport').value.includes(target));
  await spam.runTick(1500);await flush();assert.equal(spam.sdkCalls.filter(x=>x.startsWith('move:')).length,1);assert.equal(spam.el('jump').hidden,true);
  spam.el('action').onclick();await flush();assert.equal(spam.el('incidentLog').hidden,false);
- const disabled=await runAlert({enabled:false});assert.deepEqual(disabled.sdkCalls,['start']);assert(!disabled.el('logExport').value.includes('flagged test'));
+ const disabled=await runAlert({enabled:false});assert.deepEqual(disabled.sdkCalls,['start']);assert(!disabled.el('logExport').value.includes('flagged test'));assert.equal(disabled.el('level').textContent,'Caution');assert.match(disabled.el('logExport').value,/Automatic containment disabled/);
  const notAttendee=await runAlert({targetRole:'cohost'});assert.deepEqual(notAttendee.sdkCalls,['start']);
  const noMatch=await runAlert({targetId:other});assert.deepEqual(noMatch.sdkCalls,['start']);
  const noMapping=await runAlert({alerts:[{...alert,targetUUID:undefined,mapping:'pending',senderId:1234}]});assert.deepEqual(noMapping.sdkCalls,['start']);assert.match(noMapping.el('logExport').value,/Waiting briefly/);
@@ -55,7 +56,8 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  const expired=await runAlert({alerts:[{...alert,at:Date.now()-16000}]});assert.deepEqual(expired.sdkCalls,['start']);
  const v1=await runAlert({alerts:[{...alert,targetUUID:undefined,mapping:'v1',senderId:1234}]});assert.deepEqual(v1.sdkCalls,['start']);assert.match(v1.el('logExport').value,/RTMS V1/);
  
- const partial=await runAlert({full:true});assert.deepEqual(partial.sdkCalls,['start']);
+ const partial=await runAlert({full:true});assert.deepEqual(partial.sdkCalls,['start']);assert.equal(partial.el('level').textContent,'Caution');assert.match(partial.el('logExport').value,/coverage is incomplete/);
+ console.log('PASS chat Caution survives roster polling and clears after review; blocked automation visibly explained.');
  console.log('PASS late mapping with no duplicate alert, cleared/disabled/expired/V1 refusal; automatic spam containment, renamed unique UUID, host/cohost/unknown rejection, partial coverage refusal, preference, evidence opt-in, archive and log across stop, replay refusal');
- console.log('PASS Development 13 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
+ console.log('PASS Development 14 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
 })().catch(e=>{console.error(e);process.exitCode=1});

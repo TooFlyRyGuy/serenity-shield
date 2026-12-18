@@ -143,12 +143,13 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('main>section>small').textContent='DEVELOPMENT / 13';
+  document.querySelector('main>section>small').textContent='DEVELOPMENT / 14';
   let unsupported=new Set();
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
   
   let scan=tracker(), queue=reviewQueue();
+  let roomReport={tier:0,flags:[],people:[]};
   const levels=['Normal','Caution','Warning','Critical'];
   let containmentRoster=[], containmentHost='', containmentBusy=false;
   let privatePilotConnected=false, autoAttempted=new Set(), chatAttempted=new Set();
@@ -244,6 +245,7 @@ else {
     li.append(sel,btn);
   }
   function renderQueue(){
+    if(running)display(roomReport);
     const items=queue.list(), pending=items.filter(i=>!i.done).length;
     el('review').hidden=!items.length;
     el('jump').hidden=!items.length;
@@ -276,7 +278,7 @@ else {
    }));
    if(el('logExport').hidden===false)el('logExport').value=logText();
   }
-  function logText(){return JSON.stringify({app:'Serenity Shield',build:13,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse()},null,2)}
+  function logText(){return JSON.stringify({app:'Serenity Shield',build:14,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse()},null,2)}
   el('clearDone').onclick=()=>{queue.clear();renderQueue()};
   el('clearAll').onclick=()=>{queue.archiveAll();renderQueue();el('review').open=false;};
   el('showLog').onclick=()=>{const t=el('logExport');t.hidden=!t.hidden;if(!t.hidden){t.value=logText();t.focus();t.select?.()}};
@@ -294,10 +296,14 @@ else {
   }
   el('mode').onchange=rules; rules();
   function display(report){
-    const {tier,flags,people}=report;
+    const {tier:roomTier,flags,people}=report;
+    const chatAlerts=queue.list().filter(item=>item.source==='chat'&&!item.done);
+    const tier=Math.max(roomTier,chatAlerts.length?1:0);
     el('level').dataset.tier=String(tier);
     write('level',['Normal','Caution','Warning','Critical'][tier]);
-    write('alert',flags.length?flags.join(' / ')+' in 30s. Review before acting.':tier?'Repeated changes within 30s.':'No thresholds reached in the last 30s.');
+    const rosterNote=flags.length?flags.join(' / ')+' in 30s.':roomTier?'Repeated participant changes within 30s.':'';
+    const chatNote=chatAlerts.length?chatAlerts.length+' public chat '+(chatAlerts.length===1?'alert needs':'alerts need')+' review.':'';
+    write('alert',[rosterNote,chatNote].filter(Boolean).join(' ')||'No active signals or unreviewed chat alerts.');
     write('signals','');
     if(!people.length)return;
     write('signals',people.map(p=>p.label+' - '+p.risk+' / '+p.reason).join(' | '));
@@ -416,7 +422,7 @@ function chatReport(a,practice=false){
  const tag=practice?'Practice':'ChatGuard';
  const repetitions=[2,3,4].includes(a.repetitions)?a.repetitions:3;
  const message=tag+' / '+a.label+' / '+repetitions+' identical posts in '+a.span+' ms';
- const extra={alertAt:a.at,repetitions};
+ const extra={alertAt:a.at,repetitions,source:practice?'practice':'chat'};
  if(!practice&&participantUuid(a.targetUUID))extra.targetUUID=a.targetUUID.toLowerCase();
  if(!practice&&chatEvidenceEnabled&&a.evidence&&typeof a.evidence.text==='string'&&a.evidence.text.length<=2048&&a.evidence.repetitions===repetitions)extra.evidence={text:a.evidence.text,truncated:a.evidence.truncated===true,repetitions};
  const item=queue.addChat(message,new Date(a.at).toLocaleTimeString(),practice?null:chatEpoch,extra);
@@ -508,7 +514,8 @@ async function checkChat(epoch){
    const id=typeof a.id==='string'?a.id:a.at+'-'+a.label;current.add(id);present.add(id);
    if(!chatSeen.has(id)){
     const item=chatReport(a);
-    if(spamActive()&&updateChatMapping(item,a))chatPending.set(id,item);
+    if(spamActive()){if(updateChatMapping(item,a))chatPending.set(id,item);}
+    else {item.containmentStatus=!autoSpam.checked?'Automatic containment disabled; select the sender manually.':data.full?'Automatic containment paused: chat stream coverage is incomplete. Review manually.':'Automatic containment unavailable: chat stream is not connected. Review manually.';renderQueue();}
    }else if(chatPending.has(id)){
     const item=chatPending.get(id);
     if(!spamActive()||!freshAlert(item)||!updateChatMapping(item,a))chatPending.delete(id);
@@ -538,7 +545,7 @@ el('chatTest').onclick=()=>{
 };
 
 function reset(title,note,host=false) { clearChat();
-    containmentRoster=[]; containmentHost=''; if(host)queue.resetActive();else queue=reviewQueue(); renderQueue(); el("review").open=false; scan=tracker(); write("signals",""); write("level",""); generation++; clearTimeout(timer); running=false; previous=null; log=[]; events=[];
+    containmentRoster=[]; containmentHost=''; if(host)queue.resetActive();else queue=reviewQueue(); renderQueue(); el("review").open=false; scan=tracker(); roomReport={tier:0,flags:[],people:[]}; write("signals",""); write("level",""); generation++; clearTimeout(timer); running=false; previous=null; log=[]; events=[];
     totals={joins:0,leaves:0,names:0};
     el('panel').hidden=true; el('host').hidden=!host;
     write('state',title); write('note',note); write('alert',''); write('count','-');
@@ -574,7 +581,7 @@ function reset(title,note,host=false) { clearChat();
         if(events.length)el('feed').replaceChildren(...events.map(t=>{const li=document.createElement('li');li.textContent=t;return li}));
         keys.forEach(k=>write(k,totals[k]+=delta[k]));
         write('count',next.size); el('panel').hidden=false;
-        display(report); if(queue.update(report,stamp))renderQueue();
+        roomReport=report; display(roomReport); if(queue.update(report,stamp))renderQueue();
         void automaticRename(report);
         write('state','Monitoring this room'); write('note','Updated '+stamp+' - Totals since start');
       }
