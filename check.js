@@ -216,13 +216,17 @@ function detector(key,report) {
 }
 // Installed inside the existing dashboard scope. Use the existing lifecycle and alert review.
 let chatEpoch=0,chatTimer,chatSeen=new Set(),chatEnabled=false;
-let rtmsOwned=false,rtmsStarting=false,rtmsStopping=false,rtmsTimer,rtmsAttempted=false;
+let rtmsOwned=false,rtmsStarting=false,rtmsStopping=false,rtmsTimer,rtmsAttempted=false,rtmsStartTime=0;
 async function stopPilot(){
  clearTimeout(rtmsTimer);
  if(!rtmsOwned||rtmsStarting||rtmsStopping)return;
  rtmsStopping=true;el('chatToggle').disabled=true;
- try{await limit(sdk.stopRTMS());rtmsOwned=false;write('chatNote','Pilot stream stop requested. Verify the Zoom streaming indicator is off.');}
- catch{write('chatState','Stream stop not confirmed');write('chatNote','Stop RTMS in Zoom or end this private meeting; streaming may continue.');}
+ try{
+  try{await limit(sdk.stopRTMS());}catch{}
+  const status=await limit(sdk.getRTMSStatus());
+  if(!Array.isArray(status.rtmsStatus)||status.rtmsStatus.some(s=>s.status!=='stopped'))throw Error();
+  rtmsOwned=false;write('chatNote','Zoom reports the pilot stopped. Verify the streaming indicator is off.');
+ }catch{if(el('chatState').textContent==='Off')write('chatState','Stream stop not confirmed');write('chatNote','Stop RTMS in Zoom or end this private meeting; streaming may continue.');}
  finally{rtmsStopping=false;el('chatToggle').disabled=false;write('chatToggle',rtmsOwned?'Retry stream stop':'Start public chat pilot');}
 }
 async function startPilot(epoch,hostId){
@@ -239,6 +243,7 @@ async function startPilot(epoch,hostId){
  try{await limit(sdk.startRTMS());}
  finally{rtmsStarting=false;if(epoch!==chatEpoch||!running)void stopPilot();}
  if(epoch===chatEpoch&&running){
+   rtmsStartTime=Date.now();
    rtmsTimer=setTimeout(()=>{clearChat();write('chatState','Two-minute pilot complete');},120000);
    write('chatNote','Pilot start requested. Monitor the Zoom streaming indicator. Stops after two minutes or when stopped here.');
  }
@@ -291,6 +296,14 @@ async function checkChat(epoch){
    await startPilot(epoch,pilotUser.participantUUID);
    if(epoch!==chatEpoch)return;
   }
+  if(rtmsStartTime&&Date.now()-rtmsStartTime>=20000&&['Waiting for test meeting','Stopped / cleared'].includes(data.state)){
+   failure='Zoom stream startup unconfirmed';
+   const status=await limit(sdk.getRTMSStatus());if(epoch!==chatEpoch)return;
+   if(Array.isArray(status.rtmsStatus)){
+    failure=status.rtmsStatus.some(s=>s.status==='started'||s.status==='connecting'||s.status==='paused')?'Zoom stream not reaching receiver':'Zoom did not activate public chat';
+   }
+   throw Error();
+  }
   feedTone(!data.full&&data.state==='Public chat connected'?'live':'waiting');
   write('chatState',data.full?'Partial coverage':data.state+' / '+data.count+' posts');
   const current=new Set();
@@ -305,7 +318,7 @@ async function checkChat(epoch){
 el('chatToggle').onclick=()=>{
  if(rtmsStarting||rtmsStopping)return;
  if(!running||chatEnabled||rtmsOwned)return clearChat();
- rtmsAttempted=false;
+ rtmsAttempted=false;rtmsStartTime=0;
  el('chatTest').disabled=true;chatEnabled=true;write('chatState','Checking authorized test room…');write('chatToggle','Stop public chat pilot');checkChat(++chatEpoch);
 };
 el('chatTest').onclick=()=>{
