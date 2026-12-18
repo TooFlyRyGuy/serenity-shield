@@ -157,3 +157,16 @@ footer{font-size:11px;color:var(--muted);border-top:1px solid var(--line);paddin
 @media(max-width:370px){.brand>div{font-size:15px;gap:5px}.brand img{width:27px;height:27px}.brandActions{gap:4px}.brandActions small{font-size:8px}.iconButton{width:30px;height:30px;min-height:30px}}
 
 .audioState{font-size:11px}.audioState strong{color:var(--text)}.meetingSummary{border:1px solid var(--line);border-radius:8px;background:var(--inset);padding:8px;margin:6px 0}.meetingSummary p{font-size:12px}#settings footer a{color:var(--accent);display:block;margin-top:8px;font-weight:600}
+
+/* Development 24: assignment is a compact, full-width disclosure. */
+#leadPanel{grid-column:1/-1;padding:7px 10px;}
+#leadPanel summary{min-height:28px;overflow-wrap:anywhere}
+#leadPanel[open] summary{margin-bottom:8px}
+#leadPanel label{display:block;font-size:12px;color:var(--muted);margin:5px 0}
+#leadPanel button{color:var(--control-ink);background:var(--control);border-color:var(--line);min-height:36px;font-size:12px;margin-top:6px}
+#leadInput{font:inherit;background:var(--inset);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:8px;width:100%;min-width:0}
+#leadCode{user-select:all;overflow-wrap:anywhere;background:var(--inset);padding:8px;border-radius:7px;color:var(--text);font:12px/1.5 ui-monospace,monospace}
+#audioCard p{font-size:12px}
+
+.readiness{background:var(--inset);border-left:3px solid var(--accent);border-radius:6px;padding:8px 9px;margin:7px 0;color:var(--text);font-size:12px}
+.readiness p{margin:4px 0 0;font-size:11px;line-height:1.45;color:var(--muted)}
