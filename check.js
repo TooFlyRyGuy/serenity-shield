@@ -191,7 +191,7 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('[data-build]').textContent='DEVELOPMENT / 24';
+  document.querySelector('[data-build]').textContent='DEVELOPMENT / 25';
   // Independent vertical stacks: opening an alert/log never delays the next
   // card in the neighboring column. Reparent the same nodes (not copies) at
   // breakpoints, keeping compact focus order and existing disclosure state.
@@ -226,7 +226,7 @@ else {
   }
   // Header panels share the same live settings nodes; no duplicate controls.
   const headerPanels=[['settingsToggle','settings','settingsClose'],['announcementToggle','announcements','announcementClose']];
-  const announcementVersion='24',announcementKey='serenity-shield-announcement-seen';
+  const announcementVersion='25',announcementKey='serenity-shield-announcement-seen';
   let releaseSeen=false;
   try{releaseSeen=window.localStorage?.getItem(announcementKey)===announcementVersion;}catch{}
   function updateAnnouncementDot(){
@@ -614,7 +614,7 @@ else {
    }));
    if(el('logExport').hidden===false)el('logExport').value=logText();
   }
-  function logText(){return JSON.stringify({app:'Serenity Shield',build:24,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse(),containmentHistory:containmentHistory.slice().reverse(),containmentHistoryDropped:historyDropped,confirmedMoves,summary:sessionSummary()},null,2)}
+  function logText(){return JSON.stringify({app:'Serenity Shield',build:25,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse(),containmentHistory:containmentHistory.slice().reverse(),containmentHistoryDropped:historyDropped,confirmedMoves,summary:sessionSummary()},null,2)}
   el('clearDone').onclick=()=>{queue.clear();renderQueue()};
   el('clearAll').onclick=()=>{coordination.clear(Date.now());queue.archiveAll();renderQueue();el('review').open=false;};
   el('showLog').onclick=()=>{const t=el('logExport');t.hidden=!t.hidden;if(!t.hidden){t.value=logText();t.focus();t.select?.()}};
@@ -740,10 +740,10 @@ function detector(key,report,mode='normal') {
 
 // Installed inside the existing dashboard scope. Use the existing lifecycle and alert review.
 let chatEpoch=0,chatTimer,chatSeen=new Set(),chatEnabled=false,chatSession=null,chatSessionRequested=false;
-const audioEnabled=el('audioEnabled');audioEnabled.checked=false;
+const audioEnabled=el('audioEnabled');audioEnabled.checked=true;
 let audioOptIn=false,audioSeen=new Map();
 function audioStatus(state){
- const states={off:'Off',waiting:'Waiting for audio authorization',connecting:'Connecting audio',connected:'Audio connected — waiting for samples',active:'Level monitoring active',unavailable:'Audio unavailable — check scope',interrupted:'Audio interrupted'};
+ const states={off:'Off',waiting:'Waiting for audio authorization',connecting:'Connecting audio',connected:'Audio connected — waiting for samples',active:'Level monitoring active',unavailable:'Audio unavailable — check Zoom scope or connection',interrupted:'Audio interrupted'};
  write('audioState',audioOptIn?(states[state]||'Audio receiver unavailable'):'Off');
 }
 function showAudio(data){

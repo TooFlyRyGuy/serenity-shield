@@ -12,12 +12,13 @@
 <main>
   <header class="brand">
     <div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div>
-    <span class="brandActions"><small data-build>DEVELOPMENT / 24</small>
+    <span class="brandActions"><small data-build>DEVELOPMENT / 25</small>
       <button id="announcementToggle" type="button" class="iconButton" aria-label="App announcements" title="App announcements" aria-controls="announcements" aria-expanded="false"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span id="announcementDot" class="notificationDot" hidden aria-hidden="true"></span></button>
       <button id="settingsToggle" type="button" class="iconButton" hidden aria-label="Settings" title="Settings" aria-controls="settings" aria-expanded="false"><span aria-hidden="true" class="gearGlyph">⚙︎</span></button>
     </span>
     <section id="announcements" class="headerPanel card" hidden aria-label="App announcements">
       <div class="headerPanelTitle"><h2>App announcements</h2><button id="announcementClose" class="iconButton" type="button" aria-label="Close announcements">×</button></div>
+      <article><strong>Development 25</strong><p>AudioGuard is selected by default for private testing. Starting the shared pilot still requires participant notice and consent; opt out in Settings before starting.</p></article>
       <article><strong>Development 24</strong><p>Improved repeat detection, longer chat pilot, safer containment after readmission, clearer queue controls, and host-approved co-host Security Lead assignment.</p></article>
       <article><strong>Development 23</strong><p>Experimental AudioGuard level alerts, a meeting security summary, and a developer feedback link. Audio requires opt-in and authorization.</p></article>
       <article><strong>Development 22</strong><p>Audible alerts are enabled by default. Settings and release announcements are now available from the header.</p></article>
@@ -32,7 +33,7 @@
         <label class="setting"><input type="checkbox" id="coordinationEnabled" checked> Detect possible coordinated disruption</label><p>Warning for two distinct verified attendees, Critical for three or more, with qualifying spam, repeated renames or reentry in 30 seconds. Alerts only; no automatic room-wide lockdown.</p>
         <label class="setting"><input type="checkbox" id="autoSpam" checked> Automatically contain repeated public chat spam</label><p>Moves a uniquely verified attendee to the waiting room. Never targets hosts or co-hosts. Private beta; messages are not deleted.</p><p id="chatRule">3 matching public posts in 7 seconds.</p>
         <label class="setting"><input type="checkbox" id="autoRename" checked> Automatically contain repeated renames</label><p>Applies when the verified private chat pilot is connected. Zoom confirmation is still required.</p>
-        <label class="setting"><input type="checkbox" id="audioEnabled"> AudioGuard beta — detect sustained loud audio</label><p>Private test only. Enable before starting the public chat pilot, with participant notice and consent. Analyzes levels in memory; no audio recording, transcript, or automatic muting. Requires the additional Zoom audio permission.</p>
+        <label class="setting"><input type="checkbox" id="audioEnabled" checked> AudioGuard beta — detect sustained loud audio</label><p>On by default for private testing. Notify participants and obtain consent before starting the public chat pilot; uncheck this setting to opt out. Analyzes levels in memory; no audio recording, transcript, or automatic muting. Requires the additional Zoom audio permission.</p>
         <label class="setting"><input type="checkbox" id="saveEvidence" checked> Save flagged public chat in the incident log</label><p>On by default. Notify participants and obtain appropriate consent before starting the pilot. Turn off before starting if you do not want flagged text saved. No private chat or video is captured.</p>
         <footer>Activity stays in memory. Brief changes between checks may be missed. Clear alerts without deleting the incident log; download before closing. <a href="mailto:ryanrobertlee@gmail.com?subject=Serenity%20Shield%20feedback">Report a bug or suggest a feature</a></footer>
       </section>
@@ -94,7 +95,7 @@
           <button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p>
           <details><summary>Chat test tools</summary><p id="chatDiag" aria-live="polite">Identity diagnostics will appear after connecting.</p><button id="chatTest">Simulate 3 repeated posts</button></details>
         </section>
-        <section class="card" id="audioCard" aria-label="AudioGuard beta"><div class="chatHead"><h2>AudioGuard beta</h2><strong id="audioState" role="status">Off</strong></div><p>Optional loud-level alerts only. Enable in Settings before starting the shared monitoring stream. No recording or automatic mute.</p></section>
+        <section class="card" id="audioCard" aria-label="AudioGuard beta"><div class="chatHead"><h2>AudioGuard beta</h2><strong id="audioState" role="status">Off</strong></div><p>Loud-level alerts only; selected by default for private testing. Starts with the shared monitoring stream after participant notice and consent. Opt out in Settings before starting. No recording or automatic mute.</p></section>
       </div>
       <div id="detailStack" class="dashboardStack">
         <details id="roomCard" hidden class="card" aria-label="Room activity">
