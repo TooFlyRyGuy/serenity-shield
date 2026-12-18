@@ -17,3 +17,27 @@ Public chat threshold uses an inclusive five-second window for identical text fr
 
 Development 15 — live V2 identity rejection regression
 Dev13 live test: RTMS V2 reported V2, identity events 1, chat identity events 0, UUID mappings 0, rejected 1, conflicts 0; two detected spam bursts, temporary SDK ID matched exactly one ordinary attendee, identity expired; user also reported manual containment did not move the attendee. Dev14 fixes room Caution persistence. Dev15 treats authenticated V2 universal participant-user-info (event_code 4) as room/stream identity metadata independent of media_type, while validating timestamp, numeric user ID, UUID, uniqueness, presence, generation and deadline. Only CHAT data connection is opened; no other media payload is requested or processed. The aggregate last media tag aids diagnostics; raw identities stay transient and numeric-only targeting remains forbidden. Mock tests cover non-chat-tagged and absent-tag identity mapping, invalid UUID, departures/conflicts, V1 refusal. The dashboard's host-confirmed live manual selection remains available after pilot expiration while room monitoring continues, retaining selection across rerenders; automation still requires active session, fresh verified UUID and ordinary attendee. Reports a sanitized numeric Zoom SDK error code and distinguishes accepted requests from verified waiting-room membership. Do not enable waiting room implicitly or remove participants. Live validation is still required.
+
+Development 23 AudioGuard beta (alert-only, opt-in)
+- Same original-host-bound 120-second RTMS session, separate V2 audio socket
+  using media_type=1 on the same rtms_stream_id, only when audio:true at arm.
+  Chat remains separately negotiated and does not fail due to missing/rejected audio.
+- Requires Zoom scope meeting:read:meeting_audio; do not add/reauthorize until
+  the host approves the expanded data access and participants are informed.
+- Reject merged audio, invalid identity, malformed/stale/duplicate packets,
+  encrypted/unsupported format, and do not accept audio on chat socket.
+  Request 16 kHz mono RAW L16 multi-stream at 100 ms. Audio byte order and
+  real levels need private calibration; take the lower RMS from the two
+  interpretations during beta. No media is recorded, stored, exported, or sent
+  to inference services. Report only coarse dBFS, duration, source type, timestamp,
+  random alert ID and verified UUID when supported by current signaling.
+- High -18 dBFS/1.5 s; Standard -12/2 s; Low -8/3 s. Sustained level only,
+  never identifies music, screaming, intent or inappropriate content. RTMS
+  separate audio can be limited to up to three active speakers per 20 ms.
+  No new automatic containment/muting; no coordination contribution yet.
+- Docs: https://developers.zoom.us/docs/rtms/event-reference/universal-events/
+  https://developers.zoom.us/docs/rtms/media-parameter-definition/
+  https://developers.zoom.us/docs/rtms/meetings/add-features/
+- npm test includes synthetic non-real PCM + same-session mock handshakes,
+  opt-in and isolation. Actual audio scope, frame format, active-speaker
+  coverage, thresholds and billing need a consenting private Zoom test.

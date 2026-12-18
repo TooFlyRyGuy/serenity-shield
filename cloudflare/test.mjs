@@ -1,4 +1,5 @@
 import detector from './detector.mjs';
+import {audioDetector,audioParams} from './audio.mjs';
 import worker,{Room} from './worker.mjs';
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
@@ -12,14 +13,14 @@ globalThis.WebSocket=class extends EventTarget{
 const env={HOST_KEY:'k'.repeat(40),ZOOM_CLIENT_ID:'client',ZOOM_CLIENT_SECRET:'secret',ZOOM_SECRET_TOKEN:'token'};
 // Deliberately no MEETING_UUID: room access derives from signed principal + meeting.
 env.ROOMS={idFromName:v=>v,get:name=>({fetch:(u,o)=>{if(!rooms.has(name))rooms.set(name,new Room({},env));return rooms.get(name).fetch(new Request(u,o))}})};
-const session=(action,{key=env.HOST_KEY,room='room/A+',user='hostA',id='a'.repeat(32),evidence=false,mode}={})=>
- worker.fetch(new Request('https://example.org/session',{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({action,room,user,session:id,evidence,mode})}),env);
+const session=(action,{key=env.HOST_KEY,room='room/A+',user='hostA',id='a'.repeat(32),evidence=false,mode,audio}={})=>
+ worker.fetch(new Request('https://example.org/session',{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({action,room,user,session:id,evidence,mode,audio})}),env);
 const event=(action='started',{key='token',room='room/A+',url='srt://other,wss://test.zoom.us',stream='s1',user='hostA',original=true,at=Date.now()}={})=>{
  const ts=Math.floor(Date.now()/1000),body=JSON.stringify({event:'meeting.rtms_'+action,event_ts:at,payload:{meeting_uuid:room,rtms_stream_id:stream,server_urls:url,operator_id:user,is_original_host:original}});
  return worker.fetch(new Request('https://example.org/zoom',{method:'POST',body,headers:{'x-zm-request-timestamp':String(ts),'x-zm-signature':'v0='+createHmac('sha256',key).update('v0:'+ts+':'+body).digest('hex')}}),env)
 };
 const status=async(opts)=>{const r=await session('status',opts);assert.equal(r.status,200);return r.json()};
-const socket=(s)=>{s.dispatchEvent(new Event('open'));assert.equal(s.sent[0].sequence,1);assert.equal(s.sent[0].protocol_version,2);s.push({msg_type:2,protocol_version:2,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us'}}});const m=sockets.at(-1);m.dispatchEvent(new Event('open'));assert.equal(m.sent[0].media_type,16);assert.equal(m.sent[0].protocol_version,2);m.push({msg_type:4,status_code:0});assert.equal(s.sent[1].msg_type,7);assert.deepEqual(s.sent[2],{msg_type:5,events:[{event_code:1002,subscribe:true}]});m.push({msg_type:12,timestamp:9});assert.equal(m.sent[1].msg_type,13);return m};
+const socket=(s)=>{s.dispatchEvent(new Event('open'));assert.equal(s.sent[0].sequence,1);assert.equal(s.sent[0].protocol_version,2);s.push({msg_type:2,protocol_version:2,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us',audio:'wss://audio.zoom.us'}}});const m=sockets.at(-1);m.dispatchEvent(new Event('open'));assert.equal(m.sent[0].media_type,16);assert.equal(m.sent[0].protocol_version,2);m.push({msg_type:4,status_code:0});assert.equal(s.sent[1].msg_type,7);assert.deepEqual(s.sent[2],{msg_type:5,events:[{event_code:1002,subscribe:true}]});m.push({msg_type:12,timestamp:9});assert.equal(m.sent[1].msg_type,13);return m};
 const message=(id,ts=Date.now(),type=1,user=1,data='test message')=>({msg_type:18,content:{timestamp:ts,chat_session:{type},operation_type:1,sender:{user_id:user},message_id:String(id),data}});
 // Exact five-second boundary, all sensitivity choices, repeat dedup and mode reset.
 for(const [mode,n] of [['high',2],['normal',3],['low',4]]){
@@ -38,6 +39,24 @@ for(const [mode,n] of [['high',2],['normal',3],['low',4]]){
  d.accept(message('new1',now),now);assert.equal(alerts.length,0);
  d.accept(message('new2',now+100),now+100);assert.equal(alerts.length,1);
  assert.equal(alerts[0].repetitions,2);
+}
+// Synthetic PCM only; no real meeting sound. Byte-symmetric amplitude makes
+// this independent of endian interpretation. A brief transient cannot alert.
+const pcm=amplitude=>Buffer.alloc(3200,amplitude).toString('base64');
+const packet=(uid,t,amp=80,source=1)=>({msg_type:14,content:{user_id:uid,timestamp:t,source,data:pcm(amp)}});
+{
+ const got=[],t=Date.now(),d=audioDetector((a,m)=>got.push({a,m}));
+ for(let i=0;i<20;i++)d.accept(packet(0,t+i*100),t+i*100); // no merged audio attribution
+ for(let i=0;i<30;i++)d.accept(packet(1,t+i*100,0),t+i*100); // silence
+ assert.equal(got.length,0);
+ for(let i=0;i<10;i++)d.accept(packet(1,t+3000+i*100),t+3000+i*100);
+ assert.equal(got.length,0,'brief noise does not alert');
+ d.accept(packet(1,t+4000,0),t+4000);
+ for(let i=0;i<20;i++){const ts=t+5000+i*100;d.accept(packet(1,ts),ts);d.accept(packet(1,ts),ts);}
+ assert.equal(got.length,1);assert.equal(got[0].a.duration,2000);assert.equal(got[0].m.user,1);assert.equal(got[0].a.source,'microphone');
+ for(let i=0;i<30;i++){const ts=t+7000+i*100;d.accept(packet(1,ts),ts)}assert.equal(got.length,1,'one sustained burst is deduped');
+ assert.equal(d.accept(packet(1,t+1),t+10000),'ignored');
+ assert(!JSON.stringify(got).includes(pcm(80)));
 }
 try{
 assert.equal((await worker.fetch(new Request('https://example.org/status'),env)).status,401);
@@ -126,6 +145,25 @@ assert.equal((await session('arm',v1)).status,200);await event('started',{room:'
 const sig1=sockets.at(-1);sig1.dispatchEvent(new Event('open'));sig1.push({msg_type:2,protocol_version:1,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us'}}});
 const med1=sockets.at(-1);med1.dispatchEvent(new Event('open'));assert.equal(med1.sent[0].protocol_version,1);med1.push({msg_type:4,status_code:0});
 sig1.push(identity({user_id:1,participant_uuid:uuid}));for(const i of [30,31,32])med1.push(message(i));assert.equal((await status(v1)).alerts[0].mapping,'v1');assert.equal((await status(v1)).alerts[0].targetUUID,undefined);await session('stop',v1);
+// Audio opt-in shares session/stream, but V2 uses separate media sockets.
+const audioRoom={room:'audio-test',user:'hostA',id:'9'.repeat(32),audio:true};
+assert.equal((await session('arm',audioRoom)).status,200);
+await event('started',{room:audioRoom.room,stream:'audio-test-1'});
+const sigAudio=sockets.at(-1);sigAudio.dispatchEvent(new Event('open'));
+sigAudio.push({msg_type:2,status_code:0,protocol_version:2,media_server:{server_urls:{audio:'wss://audio.zoom.us',chat:'wss://test.zoom.us',video:'wss://video.zoom.us'}}});
+const audioWs=sockets.at(-2),chatWs=sockets.at(-1);audioWs.dispatchEvent(new Event('open'));chatWs.dispatchEvent(new Event('open'));
+assert.equal(audioWs.sent[0].media_type,1);assert.deepEqual(audioWs.sent[0].media_params.audio,audioParams);assert.equal(audioWs.sent[0].rtms_stream_id,chatWs.sent[0].rtms_stream_id);assert.equal(chatWs.sent[0].media_type,16);
+chatWs.push({msg_type:4,status_code:0});assert.equal(sigAudio.sent.length,1);
+audioWs.push({msg_type:4,status_code:0,protocol_version:2,media_params:{audio:audioParams}});assert.equal(sigAudio.sent[1].msg_type,7);
+sigAudio.push(identity({user_id:1,participant_uuid:uuid}));
+let base=Date.now();for(let i=0;i<20;i++)audioWs.push(packet(1,base+i*100));
+let aStatus=await status(audioRoom);assert.equal(aStatus.audioState,'active');assert.equal(aStatus.audioAlerts.length,1);assert.equal(aStatus.audioAlerts[0].targetUUID,uuid);assert.equal(aStatus.alerts.length,0);assert(!JSON.stringify(aStatus).includes(pcm(80)));
+for(const i of [91,92,93])chatWs.push(message(i));aStatus=await status(audioRoom);assert.equal(aStatus.alerts.length,1);assert.equal(aStatus.audioAlerts[0].targetUUID,uuid);
+audioWs.dispatchEvent(new Event('close'));aStatus=await status(audioRoom);assert.equal(aStatus.state,'Public chat connected');assert.equal(aStatus.audioState,'interrupted');assert.equal(aStatus.audioAlerts[0].targetUUID,undefined);assert(!chatWs.closed);
+await session('stop',audioRoom);assert(chatWs.closed);assert(audioWs.closed);assert.equal((await session('status',audioRoom)).status,410);
+const noAudio={room:'audio-missing-scope',user:'hostA',id:'6'.repeat(32),audio:true};await session('arm',noAudio);await event('started',{room:noAudio.room,stream:'missing-audio'});
+const noAudioSig=sockets.at(-1);noAudioSig.dispatchEvent(new Event('open'));noAudioSig.push({msg_type:2,protocol_version:2,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us'}}});const onlyChat=sockets.at(-1);onlyChat.dispatchEvent(new Event('open'));onlyChat.push({msg_type:4,status_code:0});assert.equal((await status(noAudio)).audioState,'unavailable');assert.equal((await status(noAudio)).state,'Public chat connected');await session('stop',noAudio);
+console.log('PASS AudioGuard: explicit opt-in, per-user level-only PCM, quiet/transient/retry/merged rejection, same RTMS session, separate V2 media connections, no raw evidence, audio failure isolates chat, missing scope, identity and stop');
 const cap={room:'cap',user:'hostA',id:'d'.repeat(32)};
 assert.equal((await session('arm',cap)).status,200);
 const capRoom=[...rooms.values()].find(r=>r.lease?.session===cap.id);capRoom.lease.absolute=Date.now()-1;

@@ -1,5 +1,6 @@
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import detector from './detector.mjs';
+import {audioDetector,audioParams,matchesAudio} from './audio.mjs';
 const mac=(key,text)=>createHmac('sha256',key).update(text).digest('hex');
 const same=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const reply=status=>new Response(null,{status});
@@ -30,8 +31,8 @@ export default {async fetch(req,env){
   if(!same(req.headers.get('authorization'),'Bearer '+key))return reply(401);
   if(Number(req.headers.get('content-length'))>4096)return reply(413);
   let s;try{const raw=await req.text();if(raw.length>4096)return reply(413);s=JSON.parse(raw)}catch{return reply(400)}
-  if(!validId(s?.room)||!validId(s.user)||!validSession(s.session)||!['arm','status','stop'].includes(s.action)||(s.mode!==undefined&&!validMode(s.mode)))return reply(400);
-  return room(s.room).fetch('https://internal/session',{method:'POST',body:JSON.stringify({room:s.room,owner:ownerId(key,s.user),session:s.session,action:s.action,evidence:s.evidence===true,mode:s.mode})});
+  if(!validId(s?.room)||!validId(s.user)||!validSession(s.session)||!['arm','status','stop'].includes(s.action)||(s.mode!==undefined&&!validMode(s.mode))||(s.audio!==undefined&&typeof s.audio!=='boolean'))return reply(400);
+  return room(s.room).fetch('https://internal/session',{method:'POST',body:JSON.stringify({room:s.room,owner:ownerId(key,s.user),session:s.session,action:s.action,evidence:s.evidence===true,audio:s.audio===true,mode:s.mode})});
  }
  if(path!=='/zoom'||req.method!=='POST')return reply(404);
  const ts=req.headers.get('x-zm-request-timestamp');
@@ -54,8 +55,8 @@ export default {async fetch(req,env){
 export class Room {
  constructor(ctx,env){this.env=env;this.used=new Map();this.retired=new Map();this.lease=null;this.stop('Waiting for authorization')}
  stop(state){
-  const old=this.active;this.active=null;this.state=state;this.count=0;this.alerts=[];this.full=false;
-  if(old){clearTimeout(old.timer);clearInterval(old.watch);for(const ws of old.sockets)try{ws.close()}catch{}}
+  const old=this.active;this.active=null;this.state=state;this.count=0;this.alerts=[];this.audioAlerts=[];this.audioState=this.lease?.audio?'waiting':'off';this.full=false;
+  if(old){clearTimeout(old.timer);clearTimeout(old.audioTimer);clearInterval(old.watch);old.audioScan?.clear();for(const ws of [...old.sockets,old.audioSocket].filter(Boolean))try{ws.close()}catch{}}
  }
  closeLease(state){
   const lease=this.lease;this.lease=null;clearTimeout(this.expiryTimer);
@@ -72,7 +73,7 @@ export class Room {
  scheduleExpiry(){clearTimeout(this.expiryTimer);if(this.lease)this.expiryTimer=setTimeout(()=>{if(this.isLive())this.scheduleExpiry()},Math.max(1,Math.min(this.lease.deadline,this.lease.absolute)-Date.now()))}
  status(){
   const ctx=this.active,now=Date.now();
-  const alerts=this.alerts.map(a=>{
+  const mapped=a=>{
    const entry=ctx?.alertUsers.get(a.id);
    if(!entry)return {...a,mapping:'unavailable'};
    // Only the current authenticated session may receive these temporary IDs.
@@ -80,14 +81,15 @@ export class Room {
    const out={...a,senderId:entry.uid};
    if(ctx.version!==2)return {...out,mapping:'v1'};
    if(ctx.ambiguous.has(entry.uid)||ctx.departed.has(entry.uid))return {...out,mapping:'conflict'};
-   if(this.full||ctx.generation!==entry.generation)return {...out,mapping:'interrupted'};
+   if(this.full||ctx.generation!==entry.generation||(a.kind==='audio'&&this.audioState!=='active'))return {...out,mapping:'interrupted'};
    if(now>=entry.deadline)return {...out,mapping:'expired'};
    const match=ctx.participants.get(entry.uid);
    if(match&&ctx.mappingTimes.get(entry.uid)<=a.at+5000)return {...out,mapping:'verified',targetUUID:match};
    return {...out,mapping:'pending'};
-  });
+  };
+  const alerts=this.alerts.map(mapped),audioAlerts=this.audioAlerts.map(mapped);
   const diagnostics=ctx?{protocol:ctx.version,reportedProtocol:ctx.reportedProtocol,identityEvents:ctx.identityEvents,chatIdentityEvents:ctx.chatIdentityEvents,identityMedia:ctx.identityMedia,mappings:ctx.participants.size,rejected:ctx.rejected,conflicts:ctx.ambiguous.size}:undefined;
-  return Response.json({state:this.state,count:this.count,alerts,full:this.full,diagnostics,mode:this.lease?.mode||'normal'},{headers:{'Cache-Control':'no-store'}})
+  return Response.json({state:this.state,count:this.count,alerts,audioAlerts,audioState:this.audioState,full:this.full,diagnostics,mode:this.lease?.mode||'normal'},{headers:{'Cache-Control':'no-store'}})
  }
  async fetch(req){
   const path=new URL(req.url).pathname;
@@ -95,7 +97,7 @@ export class Room {
   let data;try{data=await req.json()}catch{return reply(400)}
   this.isLive();this.prune();
   if(path==='/session'){
-   const {action,owner,session,room,evidence,mode}=data;
+   const {action,owner,session,room,evidence,mode,audio}=data;
    if(!validId(room)||!validSession(session)||typeof owner!=='string'||! /^[a-f0-9]{64}$/.test(owner))return reply(400);
    const current=this.lease;
    const matches=current&&same(current.owner,owner)&&same(current.session,session)&&same(current.room,room);
@@ -103,13 +105,13 @@ export class Room {
     if(matches)return this.status(); // Retries cannot renew or reset the absolute limit.
     if(current)return reply(409);
     if(this.retired.has(session))return reply(410);
-    const now=Date.now();this.lease={owner,session,room,armedAt:now,deadline:now+IDLE_MS,absolute:now+ABSOLUTE_MS,evidence:evidence===true,mode:validMode(mode)?mode:'normal'};
+    const now=Date.now();this.lease={owner,session,room,armedAt:now,deadline:now+IDLE_MS,absolute:now+ABSOLUTE_MS,evidence:evidence===true,audio:audio===true,mode:validMode(mode)?mode:'normal'};
     this.stop('Room authorized / waiting for stream');this.scheduleExpiry();return this.status();
    }
    if(action==='stop'&&!current){this.retire(session);return reply(410)} // cancel even if stop arrives before arm
    if(!matches)return reply(current?403:410);
    if(action==='stop'){this.closeLease('Stopped / cleared');return this.status()}
-   if(action==='status'){if(validMode(mode)&&mode!==current.mode){current.mode=mode;this.active?.scan.setMode(mode);}current.deadline=Math.min(Date.now()+IDLE_MS,current.absolute);this.scheduleExpiry();return this.status()}
+   if(action==='status'){if(validMode(mode)&&mode!==current.mode){current.mode=mode;this.active?.scan.setMode(mode);this.active?.audioScan?.setMode(mode);}current.deadline=Math.min(Date.now()+IDLE_MS,current.absolute);this.scheduleExpiry();return this.status()}
    return reply(400);
   }
   const {event,event_ts,room,id,owner,urls}=data;
@@ -136,8 +138,14 @@ export class Room {
    ctx.alertUsers.set(alert.id,{uid:match.user,generation:ctx.generation,deadline:Math.min(Date.now()+IDENTITY_MS,a.at+15000)});
    if(this.lease?.evidence===true)alert.evidence={text:match.text.slice(0,2048),truncated:match.text.length>2048,repetitions:a.repetitions};
    this.alerts=[alert,...this.alerts].slice(0,8);
-   const retained=new Set(this.alerts.map(x=>x.id));for(const id of ctx.alertUsers.keys())if(!retained.has(id))ctx.alertUsers.delete(id);
+   const retained=new Set([...this.alerts,...this.audioAlerts].map(x=>x.id));for(const id of ctx.alertUsers.keys())if(!retained.has(id))ctx.alertUsers.delete(id);
   },this.lease.mode);
+  if(this.lease.audio)ctx.audioScan=audioDetector((a,match)=>{
+   const alert={...a,kind:'audio',id:randomBytes(16).toString('hex')};
+   ctx.alertUsers.set(alert.id,{uid:match.user,generation:ctx.generation,deadline:Math.min(Date.now()+IDENTITY_MS,a.at+15000)});
+   this.audioAlerts=[alert,...this.audioAlerts].slice(0,8);
+   const retained=new Set([...this.alerts,...this.audioAlerts].map(x=>x.id));for(const id of ctx.alertUsers.keys())if(!retained.has(id))ctx.alertUsers.delete(id);
+  },this.lease.mode,this.lease.armedAt);
   this.connect(ctx);return reply(204);
  }
  connect(ctx){
@@ -147,7 +155,9 @@ export class Room {
   const current=()=>this.isLive()&&this.active===ctx&&ctx.generation===gen;
   const fail=()=>{
    if(!current())return;
-   ctx.generation++;clearInterval(ctx.watch);
+   ctx.generation++;clearInterval(ctx.watch);clearTimeout(ctx.audioTimer);ctx.audioScan?.clear();
+   if(ctx.audioSocket){try{ctx.audioSocket.close()}catch{}ctx.audioSocket=null;}
+   this.audioState=this.lease.audio?'interrupted':'off';
    for(const ws of ctx.sockets)try{ws.close()}catch{}
    ctx.sockets=[];ctx.participants.clear();ctx.mappingTimes.clear();ctx.ambiguous.clear();ctx.departed.clear();
    if(++ctx.tries>3)return this.stop('Disconnected / restart stream');
@@ -157,6 +167,45 @@ export class Room {
   const {ZOOM_CLIENT_ID:id,ZOOM_CLIENT_SECRET:secret}=this.env,uuid=ctx.room;
   const auth={meeting_uuid:uuid,rtms_stream_id:ctx.id,signature:mac(secret,[id,uuid,ctx.id].join(','))};
   const send=(ws,m)=>ws.send(JSON.stringify(m));
+  // V2 requires a separate media socket for each type, but both use the same
+  // authenticated signaling session and RTMS stream ID. An optional audio
+  // failure never tears down working public chat or requests any other media.
+  let chatReady=false,audioPending=false,readySent=false;
+  const finalize=(signaling)=>{
+   if(!current()||!chatReady||audioPending||readySent)return;
+   readySent=true;send(signaling,{msg_type:7,rtms_stream_id:ctx.id});
+   if(ctx.version===2)send(signaling,{msg_type:5,events:[{event_code:1002,subscribe:true}]});
+   this.state='Public chat connected';ctx.tries=0;
+  };
+  const openAudio=(url,signaling)=>{
+   audioPending=true;this.audioState='connecting';
+   let ws,closed=false,accepted=false;
+   const unavailable=()=>{
+    if(closed||!current())return;closed=true;audioPending=false;clearTimeout(ctx.audioTimer);ctx.audioScan.clear();
+    this.audioState=accepted?'interrupted':'unavailable';ctx.audioSocket=null;try{ws?.close()}catch{}finalize(signaling);
+   };
+   try{ws=new WebSocket(endpoint(url));ctx.audioSocket=ws;ws.binaryType='arraybuffer';ws.last=Date.now();}catch{return unavailable()}
+   ctx.audioTimer=setTimeout(unavailable,5000);
+   ws.addEventListener('close',unavailable);ws.addEventListener('error',unavailable);
+   ws.addEventListener('open',()=>{if(current()&&!closed)try{send(ws,{...auth,protocol_version:2,msg_type:3,sequence:0,media_type:1,media_params:{audio:audioParams}})}catch{unavailable()}});
+   ws.addEventListener('message',({data})=>{
+    if(!current()||closed)return;
+    try{
+     const m=JSON.parse(typeof data==='string'?data:new TextDecoder().decode(data));ws.last=Date.now();
+     if(m.msg_type===12)return send(ws,{msg_type:13,timestamp:m.timestamp});
+     if(!accepted&&m.msg_type===4){
+      if(m.status_code!==0||m.protocol_version!==2||m.payload_encrypted===true||!matchesAudio(m.media_params?.audio))return unavailable();
+      accepted=true;audioPending=false;clearTimeout(ctx.audioTimer);this.audioState='connected';finalize(signaling);return;
+     }
+     if(accepted&&readySent&&m.msg_type===14){
+      const result=ctx.audioScan.accept(m);
+      if(result==='capacity')return unavailable();
+      if(result==='alert'||result==='accepted')this.audioState='active';
+     }
+    }catch{unavailable()}
+   });
+   ctx.checkAudio=()=>{if(accepted&&Date.now()-ws.last>35000)unavailable()};
+  };
   const open=(url,signal)=>{
    const ws=new WebSocket(url);ctx.sockets.push(ws);ws.binaryType='arraybuffer';
    let ready=false;ws.last=Date.now();
@@ -178,11 +227,11 @@ export class Room {
       if(!signal){
        ctx.reportedProtocol=Number.isSafeInteger(m.protocol_version)?m.protocol_version:0;
        if(ctx.reportedProtocol===1)ctx.version=1;
-       const urls=m.media_server.server_urls;return open(endpoint(urls.chat||(ctx.version===1?urls.all:undefined)),ws)
+       const urls=m.media_server.server_urls;
+       if(this.lease.audio){if(ctx.version===2&&urls.audio)openAudio(urls.audio,ws);else this.audioState='unavailable';}
+       return open(endpoint(urls.chat||(ctx.version===1?urls.all:undefined)),ws)
       }
-      send(signal,{msg_type:7,rtms_stream_id:ctx.id});
-      if(ctx.version===2)send(signal,{msg_type:5,events:[{event_code:1002,subscribe:true}]});
-      this.state='Public chat connected';ctx.tries=0;return;
+      chatReady=true;finalize(signal);return;
      }
      if(!signal&&ready&&ctx.version===2&&m.msg_type===6&&m.event?.event_code===1002&&Array.isArray(m.event.participants)){
       // A sender that leaves cannot be matched back to a previously observed alert.
@@ -224,7 +273,7 @@ export class Room {
     }catch{fail()}
    });
   };
-  ctx.watch=setInterval(()=>{if(!current())return;ctx.scan.purge(Date.now());if(ctx.sockets.some(ws=>Date.now()-ws.last>35000))fail()},5000);
+  ctx.watch=setInterval(()=>{if(!current())return;ctx.scan.purge(Date.now());ctx.audioScan?.purge(Date.now());ctx.checkAudio?.();if(ctx.sockets.some(ws=>Date.now()-ws.last>35000))fail()},5000);
   try{open(ctx.url)}catch{fail()}
  }
 }
