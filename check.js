@@ -122,7 +122,7 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('main>section>small').textContent='DEVELOPMENT / 10';
+  document.querySelector('main>section>small').textContent='DEVELOPMENT / 11';
   let unsupported=new Set();
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
@@ -298,7 +298,15 @@ function detector(key,report) {
  return {accept,purge};
 }
 // Installed inside the existing dashboard scope. Use the existing lifecycle and alert review.
-let chatEpoch=0,chatTimer,chatSeen=new Set(),chatEnabled=false;
+let chatEpoch=0,chatTimer,chatSeen=new Set(),chatEnabled=false,chatSession=null,chatSessionRequested=false;
+const originalHostRole=role=>typeof role==='string'&&role.toLowerCase()==='host';
+function newChatSession(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}
+async function closeRoomSession(session){
+ if(!session)return;
+ try{const {context}=await limit(sdk.getAppContext());if(!context)return;
+  await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-action':'stop','x-chatguard-session':session},cache:'no-store',redirect:'error',keepalive:true,signal:AbortSignal.timeout(5000)});
+ }catch{/* The server lease expires even if the app is closed or offline. */}
+}
 let rtmsOwned=false,rtmsStarting=false,rtmsStopping=false,rtmsTimer,rtmsAttempted=false,rtmsStartTime=0;
 async function stopPilot(){
  clearTimeout(rtmsTimer);
@@ -317,11 +325,11 @@ async function startPilot(epoch,hostId){
  if(!['getRTMSStatus','startRTMS','stopRTMS'].every(available))throw Error('Update Zoom or authorize RTMS');
  if(rtmsOwned||rtmsStarting||rtmsStopping)throw Error('Prior stream not cleared');
  const roomUser=await limit(sdk.getUserContext());
- if(epoch!==chatEpoch||!running||!allowed(roomUser.role)||roomUser.participantUUID!==hostId)throw Error('Host or room changed');
+ if(epoch!==chatEpoch||!running||!originalHostRole(roomUser.role)||roomUser.participantUUID!==hostId)throw Error('Host or room changed');
  const status=await limit(sdk.getRTMSStatus());
  if(!Array.isArray(status.rtmsStatus)||status.rtmsStatus.some(s=>s.status!=='stopped'))throw Error('Existing stream not cleared');
  const current=await limit(sdk.getUserContext());
- if(epoch!==chatEpoch||!running||!allowed(current.role)||current.participantUUID!==hostId)throw Error('Host or room changed');
+ if(epoch!==chatEpoch||!running||!originalHostRole(current.role)||current.participantUUID!==hostId)throw Error('Host or room changed');
  rtmsOwned=true;rtmsStarting=true;write('chatState','Requesting public chat stream…');
  try{await limit(sdk.startRTMS());}
  finally{rtmsStarting=false;if(epoch!==chatEpoch||!running)void stopPilot();}
@@ -332,6 +340,7 @@ async function startPilot(epoch,hostId){
  }
 }
 function clearChat(){
+ const priorSession=chatSession,requested=chatSessionRequested;chatSession=null;chatSessionRequested=false;if(priorSession&&requested)void closeRoomSession(priorSession);
  privatePilotConnected=false;autoRename.checked=false;autoRename.disabled=true;autoAttempted.clear();
  el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
  el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();
@@ -352,22 +361,20 @@ async function checkChat(epoch){
  if(epoch!==chatEpoch||!running||!chatEnabled)return;
  try{
   const pilotUser=await limit(sdk.getUserContext());
-  if(!allowed(pilotUser.role))return epoch===chatEpoch&&reset('Monitoring off','Host access changed.');
+  if(epoch!==chatEpoch)return;
+  if(!originalHostRole(pilotUser.role)){clearChat();feedTone('error');write('chatState','Original meeting host required for chat');return;}
   failure='Zoom app context unavailable';
   const {context}=await limit(sdk.getAppContext());
   if(epoch!==chatEpoch)return;
   if(!context)throw Error();
   failure='Could not reach Serenity Shield';
-  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-setup':'1'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(4500)});
-  if(epoch!==chatEpoch)return;
+  const session=chatSession, action=rtmsAttempted?'status':'arm';
+  if(!session)throw Error();
+  chatSessionRequested=true;
+  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-action':action,'x-chatguard-session':session},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+  if(epoch!==chatEpoch){if(action==='arm'&&r.ok)void closeRoomSession(session);return;}
   if(!r.ok){
-   const setup=r.status===503?await r.json().catch(()=>null):null;
-   if(epoch!==chatEpoch)return;
-   if(setup?.setup===true&&typeof setup.hostId==='string'&&typeof setup.meetingUUID==='string'){
-    clearChat();feedTone('waiting');write('chatState','Private pilot setup / verified');
-    write('chatNote','Development only. Host ID: '+setup.hostId+' | Meeting UUID: '+setup.meetingUUID+' | No chat is being read.');return;
-   }
-   clearChat();feedTone('error');write('chatState',({409:'Different test room',503:'Receiver not configured',401:'Zoom context unavailable',403:'Host not authorized'})[r.status]||'Receiver offline');return;
+   clearChat();feedTone('error');write('chatState',({409:'Another session is active in this meeting',410:'Room authorization ended',429:'Room session limit reached',503:'Receiver not configured',401:'Zoom context unavailable',403:'Host or session not authorized'})[r.status]||'Receiver offline');return;
   }
   failure='Unexpected receiver response';
   const data=await r.json();
@@ -375,12 +382,12 @@ async function checkChat(epoch){
   if(!Array.isArray(data.alerts)||typeof data.state!=='string')throw Error();
   if(!rtmsAttempted){
    rtmsAttempted=true;
-   if(!['Waiting for test meeting','Stopped / cleared','Disconnected / restart stream'].includes(data.state)||data.full)throw Error();
+   if(data.state!=='Room authorized / waiting for stream'||data.full)throw Error();
    failure='Could not start RTMS / check Zoom';
    await startPilot(epoch,pilotUser.participantUUID);
    if(epoch!==chatEpoch)return;
   }
-  if(rtmsStartTime&&Date.now()-rtmsStartTime>=20000&&['Waiting for test meeting','Stopped / cleared'].includes(data.state)){
+  if(rtmsStartTime&&Date.now()-rtmsStartTime>=20000&&data.state==='Room authorized / waiting for stream'){
    failure='Zoom stream startup unconfirmed';
    const status=await limit(sdk.getRTMSStatus());if(epoch!==chatEpoch)return;
    if(Array.isArray(status.rtmsStatus)){
@@ -388,6 +395,7 @@ async function checkChat(epoch){
    }
    throw Error();
   }
+  if(['Disconnected / restart stream','Zoom rejected handshake','Stopped / cleared'].some(v=>data.state.startsWith(v))){failure=data.state;throw Error();}
   privatePilotConnected=!data.full&&data.state==='Public chat connected';
   autoRename.disabled=!privatePilotConnected;
   if(!privatePilotConnected)autoRename.checked=false;
@@ -406,7 +414,8 @@ el('chatToggle').onclick=()=>{
  if(rtmsStarting||rtmsStopping)return;
  if(!running||chatEnabled||rtmsOwned)return clearChat();
  rtmsAttempted=false;rtmsStartTime=0;
- el('chatTest').disabled=true;chatEnabled=true;write('chatState','Checking authorized test room…');write('chatToggle','Stop public chat pilot');checkChat(++chatEpoch);
+ try{chatSession=newChatSession()}catch{write('chatState','Secure session unavailable');return;}
+ el('chatTest').disabled=true;chatEnabled=true;write('chatState','Authorizing this meeting…');write('chatToggle','Stop public chat pilot');checkChat(++chatEpoch);
 };
 el('chatTest').onclick=()=>{
  if(!running||chatEnabled||rtmsOwned)return;
