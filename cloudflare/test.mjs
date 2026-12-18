@@ -1,3 +1,4 @@
+import detector from './detector.mjs';
 import worker,{Room} from './worker.mjs';
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
@@ -11,19 +12,38 @@ globalThis.WebSocket=class extends EventTarget{
 const env={HOST_KEY:'k'.repeat(40),ZOOM_CLIENT_ID:'client',ZOOM_CLIENT_SECRET:'secret',ZOOM_SECRET_TOKEN:'token'};
 // Deliberately no MEETING_UUID: room access derives from signed principal + meeting.
 env.ROOMS={idFromName:v=>v,get:name=>({fetch:(u,o)=>{if(!rooms.has(name))rooms.set(name,new Room({},env));return rooms.get(name).fetch(new Request(u,o))}})};
-const session=(action,{key=env.HOST_KEY,room='room/A+',user='hostA',id='a'.repeat(32),evidence=false}={})=>
- worker.fetch(new Request('https://example.org/session',{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({action,room,user,session:id,evidence})}),env);
+const session=(action,{key=env.HOST_KEY,room='room/A+',user='hostA',id='a'.repeat(32),evidence=false,mode}={})=>
+ worker.fetch(new Request('https://example.org/session',{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({action,room,user,session:id,evidence,mode})}),env);
 const event=(action='started',{key='token',room='room/A+',url='srt://other,wss://test.zoom.us',stream='s1',user='hostA',original=true,at=Date.now()}={})=>{
  const ts=Math.floor(Date.now()/1000),body=JSON.stringify({event:'meeting.rtms_'+action,event_ts:at,payload:{meeting_uuid:room,rtms_stream_id:stream,server_urls:url,operator_id:user,is_original_host:original}});
  return worker.fetch(new Request('https://example.org/zoom',{method:'POST',body,headers:{'x-zm-request-timestamp':String(ts),'x-zm-signature':'v0='+createHmac('sha256',key).update('v0:'+ts+':'+body).digest('hex')}}),env)
 };
 const status=async(opts)=>{const r=await session('status',opts);assert.equal(r.status,200);return r.json()};
-const socket=(s)=>{s.dispatchEvent(new Event('open'));assert.equal(s.sent[0].sequence,1);assert.equal(s.sent[0].protocol_version,2);s.push({msg_type:2,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us'}}});const m=sockets.at(-1);m.dispatchEvent(new Event('open'));assert.equal(m.sent[0].media_type,16);assert.equal(m.sent[0].protocol_version,2);m.push({msg_type:4,status_code:0});assert.equal(s.sent[1].msg_type,7);m.push({msg_type:12,timestamp:9});assert.equal(m.sent[1].msg_type,13);return m};
+const socket=(s)=>{s.dispatchEvent(new Event('open'));assert.equal(s.sent[0].sequence,1);assert.equal(s.sent[0].protocol_version,2);s.push({msg_type:2,protocol_version:2,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us'}}});const m=sockets.at(-1);m.dispatchEvent(new Event('open'));assert.equal(m.sent[0].media_type,16);assert.equal(m.sent[0].protocol_version,2);m.push({msg_type:4,status_code:0});assert.equal(s.sent[1].msg_type,7);assert.deepEqual(s.sent[2],{msg_type:5,events:[{event_code:1002,subscribe:true}]});m.push({msg_type:12,timestamp:9});assert.equal(m.sent[1].msg_type,13);return m};
 const message=(id,ts=Date.now(),type=1,user=1,data='test message')=>({msg_type:18,content:{timestamp:ts,chat_session:{type},operation_type:1,sender:{user_id:user},message_id:String(id),data}});
+// Exact five-second boundary, all sensitivity choices, repeat dedup and mode reset.
+for(const [mode,n] of [['high',2],['normal',3],['low',4]]){
+ for(const span of [5000,5001]){
+  const alerts=[],d=detector(v=>v,a=>alerts.push(a),mode),now=Date.now();
+  for(let i=0;i<n;i++)d.accept(message('d'+i,now-span+Math.floor(span*i/(n-1))),now);
+  assert.equal(alerts.length,span===5000?1:0,mode+'/'+span);
+  if(alerts.length)assert.equal(alerts[0].repetitions,n);
+ }
+}
+{
+ const now=Date.now(),alerts=[],d=detector(v=>v,a=>alerts.push(a),'normal');
+ d.accept(message('old1',now-1000),now);d.accept(message('old2',now-500),now);
+ d.setMode('high',now);
+ d.accept(message('late',now-100),now);
+ d.accept(message('new1',now),now);assert.equal(alerts.length,0);
+ d.accept(message('new2',now+100),now+100);assert.equal(alerts.length,1);
+ assert.equal(alerts[0].repetitions,2);
+}
 try{
 assert.equal((await worker.fetch(new Request('https://example.org/status'),env)).status,401);
 assert.equal((await session('arm',{key:'bad'})).status,401);
 assert.equal((await session('arm',{id:'invalid'})).status,400);
+assert.equal((await session('arm',{mode:'invalid'})).status,400);
 assert.equal((await session('status')).status,410);
 const cancelled={id:'f'.repeat(32)};
 assert.equal((await session('stop',cancelled)).status,410);
@@ -77,14 +97,25 @@ assert.equal((await status(bOpts)).count,4);assert(!b.closed);
 const bRoom=[...rooms.values()].find(r=>r.lease?.session===bOpts.id);bRoom.lease.deadline=Date.now()-1;
 b.push(message(11));assert.equal((await session('status',bOpts)).status,410);assert(b.closed);assert.equal(bRoom.count,0);
 // No UUID is inferred from a name or a data-socket event. V1 fallback stays detection-only.
-const noMap={room:'room/C',user:'hostA',id:'e'.repeat(32)};
+const noMap={room:'room/C',user:'hostA',id:'e'.repeat(32),mode:'high'};
 assert.equal((await session('arm',noMap)).status,200);
 await event('started',{room:'room/C',stream:'s4'});const signal=sockets.at(-1),media=socket(signal);
-media.push(identity({user_id:1,participant_uuid:uuid}));for(const i of [20,21,22])media.push(message(i));
-assert.equal((await status(noMap)).alerts[0].targetUUID,undefined);await session('stop',noMap);
+media.push(identity({user_id:1,participant_uuid:uuid}));for(const i of [20,21])media.push(message(i));
+assert.equal((await status(noMap)).mode,'high');assert.equal((await status(noMap)).alerts[0].repetitions,2);
+let early=(await status(noMap)).alerts[0];assert.equal(early.targetUUID,undefined);assert.equal(early.mapping,'pending');assert.equal(early.senderId,1);
+assert.equal((await status(noMap)).diagnostics.identityEvents,0);
+signal.push(identity({user_id:1,participant_uuid:uuid}));let late=(await status(noMap)).alerts[0];assert.equal(late.id,early.id);assert.equal(late.targetUUID,uuid);assert.equal(late.mapping,'verified');assert.equal((await status(noMap)).diagnostics.chatIdentityEvents,1);
+signal.push({msg_type:6,event:{event_code:1002,timestamp:Date.now(),participants:[{user_id:1}]}});assert.equal((await status(noMap)).alerts[0].targetUUID,undefined);assert.equal((await status(noMap)).alerts[0].mapping,'conflict');
+assert.equal((await status({...noMap,mode:'low'})).mode,'low');
+await session('stop',noMap);
+const v1={room:'v1',user:'hostA',id:'2'.repeat(32)};
+assert.equal((await session('arm',v1)).status,200);await event('started',{room:'v1',stream:'s5'});
+const sig1=sockets.at(-1);sig1.dispatchEvent(new Event('open'));sig1.push({msg_type:2,protocol_version:1,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us'}}});
+const med1=sockets.at(-1);med1.dispatchEvent(new Event('open'));assert.equal(med1.sent[0].protocol_version,1);med1.push({msg_type:4,status_code:0});
+sig1.push(identity({user_id:1,participant_uuid:uuid}));for(const i of [30,31,32])med1.push(message(i));assert.equal((await status(v1)).alerts[0].mapping,'v1');assert.equal((await status(v1)).alerts[0].targetUUID,undefined);await session('stop',v1);
 const cap={room:'cap',user:'hostA',id:'d'.repeat(32)};
 assert.equal((await session('arm',cap)).status,200);
 const capRoom=[...rooms.values()].find(r=>r.lease?.session===cap.id);capRoom.lease.absolute=Date.now()-1;
 assert.equal((await session('status',cap)).status,410);
-console.log('PASS V2 authenticated signaling UUID mapping, conflict refusal and evidence opt-in; signed webhook + original-host binding; authenticated arm/status/stop; independent rooms and streams; foreign users/session rejection; stale/replay rejection; public-only repeat detection; explicit stop, idle/absolute expiry and cleanup.');
+console.log('PASS five-second thresholds (2/3/4), live sensitivity reset, late identity arrival, departed sender invalidation, negotiated V1 refusal, V2 authenticated signaling UUID mapping, conflict refusal and evidence opt-in; signed webhook + original-host binding; authenticated arm/status/stop; independent rooms and streams; foreign users/session rejection; stale/replay rejection; public-only repeat detection; explicit stop, idle/absolute expiry and cleanup.');
 }finally{for(const room of rooms.values())room.closeLease('done')}
