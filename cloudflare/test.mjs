@@ -13,8 +13,8 @@ globalThis.WebSocket=class extends EventTarget{
 const env={HOST_KEY:'k'.repeat(40),ZOOM_CLIENT_ID:'client',ZOOM_CLIENT_SECRET:'secret',ZOOM_SECRET_TOKEN:'token'};
 // Deliberately no MEETING_UUID: room access derives from signed principal + meeting.
 env.ROOMS={idFromName:v=>v,get:name=>({fetch:(u,o)=>{if(!rooms.has(name))rooms.set(name,new Room({},env));return rooms.get(name).fetch(new Request(u,o))}})};
-const session=(action,{key=env.HOST_KEY,room='room/A+',user='hostA',id='a'.repeat(32),evidence=false,mode,audio}={})=>
- worker.fetch(new Request('https://example.org/session',{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({action,room,user,session:id,evidence,mode,audio})}),env);
+const session=(action,{key=env.HOST_KEY,room='room/A+',user='hostA',id='a'.repeat(32),evidence=false,mode,audio,code,participant,operation}={})=>
+ worker.fetch(new Request('https://example.org/session',{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({action,room,user,session:id,evidence,mode,audio,code,participant,operation})}),env);
 const event=(action='started',{key='token',room='room/A+',url='srt://other,wss://test.zoom.us',stream='s1',user='hostA',original=true,at=Date.now()}={})=>{
  const ts=Math.floor(Date.now()/1000),body=JSON.stringify({event:'meeting.rtms_'+action,event_ts:at,payload:{meeting_uuid:room,rtms_stream_id:stream,server_urls:url,operator_id:user,is_original_host:original}});
  return worker.fetch(new Request('https://example.org/zoom',{method:'POST',body,headers:{'x-zm-request-timestamp':String(ts),'x-zm-signature':'v0='+createHmac('sha256',key).update('v0:'+ts+':'+body).digest('hex')}}),env)
@@ -22,12 +22,12 @@ const event=(action='started',{key='token',room='room/A+',url='srt://other,wss:/
 const status=async(opts)=>{const r=await session('status',opts);assert.equal(r.status,200);return r.json()};
 const socket=(s)=>{s.dispatchEvent(new Event('open'));assert.equal(s.sent[0].sequence,1);assert.equal(s.sent[0].protocol_version,2);s.push({msg_type:2,protocol_version:2,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us',audio:'wss://audio.zoom.us'}}});const m=sockets.at(-1);m.dispatchEvent(new Event('open'));assert.equal(m.sent[0].media_type,16);assert.equal(m.sent[0].protocol_version,2);m.push({msg_type:4,status_code:0});assert.equal(s.sent[1].msg_type,7);assert.deepEqual(s.sent[2],{msg_type:5,events:[{event_code:1002,subscribe:true}]});m.push({msg_type:12,timestamp:9});assert.equal(m.sent[1].msg_type,13);return m};
 const message=(id,ts=Date.now(),type=1,user=1,data='test message')=>({msg_type:18,content:{timestamp:ts,chat_session:{type},operation_type:1,sender:{user_id:user},message_id:String(id),data}});
-// Exact five-second boundary, all sensitivity choices, repeat dedup and mode reset.
+// Exact seven-second boundary, all sensitivity choices, repeat dedup and mode reset.
 for(const [mode,n] of [['high',2],['normal',3],['low',4]]){
- for(const span of [5000,5001]){
+ for(const span of [7000,7001]){
   const alerts=[],d=detector(v=>v,a=>alerts.push(a),mode),now=Date.now();
   for(let i=0;i<n;i++)d.accept(message('d'+i,now-span+Math.floor(span*i/(n-1))),now);
-  assert.equal(alerts.length,span===5000?1:0,mode+'/'+span);
+  assert.equal(alerts.length,span===7000?1:0,mode+'/'+span);
   if(alerts.length)assert.equal(alerts[0].repetitions,n);
  }
 }
@@ -39,6 +39,22 @@ for(const [mode,n] of [['high',2],['normal',3],['low',4]]){
  d.accept(message('new1',now),now);assert.equal(alerts.length,0);
  d.accept(message('new2',now+100),now+100);assert.equal(alerts.length,1);
  assert.equal(alerts[0].repetitions,2);
+}
+// Normalized capitalization and whitespace; distinct senders and private chat remain isolated.
+{
+ const now=Date.now(),got=[],d=detector(v=>v,a=>got.push(a),'normal');
+ d.accept(message('n1',now-4000,1,1,'  TEST   Message '),now);
+ d.accept(message('n2',now-3000,1,2,'test message'),now);
+ d.accept(message('n3',now-2000,2,1,'test message'),now);
+ d.accept(message('n4',now-1000,1,1,'test message'),now);
+ assert.equal(got.length,0);
+ d.accept(message('n5',now,1,1,'TeSt\tMESSAGE'),now);
+ assert.equal(got.length,1);
+}
+{
+ const now=Date.now(),got=[],d=detector(v=>v,a=>got.push(a),'normal');
+ ['A','B','a','b'].forEach((v,i)=>d.accept(message('alt'+i,now-4000+i*1000,1,1,v),now));
+ assert.equal(got.length,1);assert.equal(got[0].pattern,'alternating');assert.equal(got[0].repetitions,4);
 }
 // Synthetic PCM only; no real meeting sound. Byte-symmetric amplitude makes
 // this independent of endian interpretation. A brief transient cannot alert.
@@ -168,5 +184,46 @@ const cap={room:'cap',user:'hostA',id:'d'.repeat(32)};
 assert.equal((await session('arm',cap)).status,200);
 const capRoom=[...rooms.values()].find(r=>r.lease?.session===cap.id);capRoom.lease.absolute=Date.now()-1;
 assert.equal((await session('status',cap)).status,410);
-console.log('PASS cross-media V2 identity regression, malformed UUID refusal, five-second thresholds (2/3/4), live sensitivity reset, late identity arrival, departed sender invalidation, negotiated V1 refusal, V2 authenticated signaling UUID mapping, conflict refusal and evidence opt-in; signed webhook + original-host binding; authenticated arm/status/stop; independent rooms and streams; foreign users/session rejection; stale/replay rejection; public-only repeat detection; explicit stop, idle/absolute expiry and cleanup.');
+// Security Lead: only verified host owner can issue, one-use private pairing,
+ // authenticated delegate gets same stream; all ordinary moves share a server lock.
+const dOpts={room:'room/delegate',id:'d'.repeat(32)},dUser={...dOpts,user:'cohost-account',id:'1'.repeat(32)};
+const pair='2'.repeat(32),op='3'.repeat(32);
+assert.equal((await session('standalone-lock',{...dOpts,operation:op})).status,200);
+assert.equal((await session('arm',dOpts)).status,409);
+assert.equal((await session('standalone-unlock',{...dUser,operation:op})).status,403);
+assert.equal((await session('standalone-unlock',{...dOpts,operation:op})).status,200);
+assert.equal((await session('arm',dOpts)).status,200);
+assert.equal((await session('invite',{...dOpts,code:pair,participant:uuid})).status,403,'no assignment until signed host stream exists');
+await event('started',{room:dOpts.room,stream:'delegate-stream'});const ds=sockets.at(-1);socket(ds);
+const socketCount=sockets.length;
+assert.equal((await session('invite',{...dUser,code:pair,participant:uuid})).status,403);
+assert.equal((await session('invite',{...dOpts,code:pair,participant:uuid})).status,200);
+assert.equal((await session('claim',{...dUser,code:pair,participant:uuid2})).status,403);
+assert.equal((await session('claim',{...dUser,code:'4'.repeat(32),participant:uuid})).status,403);
+assert.equal((await session('claim',{...dUser,room:'room/other',code:pair,participant:uuid})).status,410);
+assert.equal((await session('claim',{...dUser,code:pair,participant:uuid})).status,200);
+assert.equal(sockets.length,socketCount,'handoff does not start a second stream');
+assert.equal((await status(dOpts)).leader,false);
+assert.equal((await (await session('lead-status',dUser)).json()).leader,true);
+assert.equal((await session('claim',{...dUser,user:'unapproved',code:pair,participant:uuid})).status,403);
+assert.equal((await session('lock',{...dOpts,operation:op})).status,403);
+assert.equal((await session('standalone-lock',{...dOpts,operation:op})).status,409);
+assert.equal((await session('lock',{...dUser,operation:op})).status,200);
+assert.equal((await session('lock',{...dUser,operation:'5'.repeat(32)})).status,409);
+assert.equal((await session('reclaim',dOpts)).status,409);
+assert.equal((await session('stop',dOpts)).status,409);
+assert.equal((await session('unlock',{...dOpts,operation:op})).status,403);
+assert.equal((await session('unlock',{...dUser,operation:op})).status,200);
+assert.equal((await session('reclaim',dOpts)).status,200);
+assert.equal((await session('lead-status',dUser)).status,403);
+assert.equal((await status(dOpts)).leader,true);
+assert.equal((await session('invite',{...dOpts,code:pair,participant:uuid})).status,200);
+assert.equal((await session('claim',{...dUser,code:pair,participant:uuid})).status,200);
+const dRoom=[...rooms.values()].find(r=>r.lease?.room===dOpts.room);
+dRoom.lease.delegation.deadline=Date.now()-1;
+const returned=await status(dOpts);assert.equal(returned.leader,true);assert.equal(returned.leadNotice,'disconnected');
+assert.equal((await session('lock',{...dUser,operation:op})).status,403);
+assert.equal((await session('stop',dOpts)).status,200);
+console.log('PASS Security Lead: verified owner, private pairing, room isolation, one stream, one action lane, safe reclaim and disconnect');
+console.log('PASS cross-media V2 identity regression, malformed UUID refusal, seven-second thresholds (2/3/4), live sensitivity reset, late identity arrival, departed sender invalidation, negotiated V1 refusal, V2 authenticated signaling UUID mapping, conflict refusal and evidence opt-in; signed webhook + original-host binding; authenticated arm/status/stop; independent rooms and streams; foreign users/session rejection; stale/replay rejection; public-only repeat detection; explicit stop, idle/absolute expiry and cleanup.');
 }finally{for(const room of rooms.values())room.closeLease('done')}

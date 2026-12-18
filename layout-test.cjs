@@ -31,7 +31,7 @@ async function main(){
  await page.route('**/api/chatguard',async route=>{
  const action=route.request().headers()['x-chatguard-action'];
  const alerts=await page.evaluate(()=>window.alerts);
- return route.fulfill({json:{state:action==='status'?'Public chat connected':'Room authorized / waiting for stream',count:alerts.length?3:0,alerts:action==='status'?alerts:[],full:false}});
+ return route.fulfill({json:{state:action==='status'?'Public chat connected':'Room authorized / waiting for stream',count:alerts.length?3:0,alerts:action==='status'?alerts:[],full:false,leader:true,leadState:'host',operationPending:false}});
  });
  await page.goto('http://127.0.0.1:'+server.address().port);
  await page.waitForFunction(()=>document.querySelector('#action').textContent==='Start monitoring');

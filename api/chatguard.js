@@ -28,17 +28,21 @@ module.exports=async function(req,res){
  if(!secret||!url||!key||key.length<32||!ids)return fail(503);
  let ctx;
  try{ctx=verified(req.headers['x-zoom-context'],secret)}catch{return fail(401)}
- if(!ids.split(',').map(s=>s.trim()).includes(ctx.uid))return fail(403);
  const action=req.headers['x-chatguard-action'],session=req.headers['x-chatguard-session'],mode=req.headers['x-chatguard-mode'],audio=req.headers['x-audioguard'];
+ const code=req.headers['x-shield-code'],participant=req.headers['x-shield-participant'],operation=req.headers['x-shield-operation'];
+ const delegated=['claim','lead-status','leave-lead','lock','unlock'].includes(action);
+ if(!ids.split(',').map(s=>s.trim()).includes(ctx.uid)&&!delegated)return fail(403);
+ if(['invite','claim'].includes(action)&&(!alertId(code)||!uuidId(participant)))return fail(400);
+ if(['lock','unlock','standalone-lock','standalone-unlock'].includes(action)&&!alertId(operation))return fail(400);
  if(audio!==undefined&&!['0','1'].includes(audio))return fail(400);
  if(mode!==undefined&&!['high','normal','low'].includes(mode))return fail(400);
- if(!['arm','status','stop'].includes(action)||typeof session!=='string'||! /^[a-f0-9]{32}$/.test(session))return fail(400);
+ if(!['arm','status','stop','invite','claim','lead-status','reclaim','leave-lead','lock','unlock','standalone-lock','standalone-unlock'].includes(action)||typeof session!=='string'||! /^[a-f0-9]{32}$/.test(session))return fail(400);
  try{
   const target=new URL('/session',url);
   if(target.protocol!=='https:'||target.username||target.password)return fail(503);
-  const response=await fetch(target,{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({room:ctx.mid,user:ctx.uid,session,action,evidence:action==='arm'&&req.headers['x-chatguard-evidence']==='1',mode,...(action==='arm'&&audio==='1'?{audio:true}:{})}),redirect:'error',signal:AbortSignal.timeout(3500)});
+  const response=await fetch(target,{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({room:ctx.mid,user:ctx.uid,session,action,evidence:action==='arm'&&req.headers['x-chatguard-evidence']==='1',mode,...(action==='arm'&&audio==='1'?{audio:true}:{}),...(['invite','claim'].includes(action)?{code,participant}:{}),...(['lock','unlock','standalone-lock','standalone-unlock'].includes(action)?{operation}:{})}),redirect:'error',signal:AbortSignal.timeout(3500)});
   if(!response.ok)return fail([403,409,410,429,503].includes(response.status)?response.status:502);
-  const {count,state,alerts,full,diagnostics,mode:activeMode,audioState,audioAlerts}=await response.json();
+  const {count,state,alerts,full,diagnostics,mode:activeMode,audioState,audioAlerts,leader,leadState,leadParticipant,operationPending,audioEnabled,evidenceEnabled,leadNotice}=await response.json();
   if(!Number.isSafeInteger(count)||count<0||typeof state!=='string'||!Array.isArray(alerts)||typeof full!=='boolean')return fail(502);
   res.setHeader('Content-Type','application/json');
   const diag={};
@@ -51,14 +55,15 @@ module.exports=async function(req,res){
     if(a.mapping==='verified'&&uuidId(a.targetUUID))out.targetUUID=a.targetUUID.toLowerCase();
     return [out];
   }):[];
-  res.end(JSON.stringify({count,state,full,diagnostics:diag,audioState:safeAudioState,audioAlerts:safeAudioAlerts,mode:['high','normal','low'].includes(activeMode)?activeMode:undefined,alerts:alerts.slice(0,8).map(({label,at,span,delay,id,targetUUID,evidence,mapping,senderId,repetitions})=>{
+  res.end(JSON.stringify({count,state,full,leader:typeof leader==='boolean'?leader:undefined,leadState:['host','invited','cohost','disconnected'].includes(leadState)?leadState:undefined,leadParticipant:uuidId(leadParticipant)?leadParticipant:undefined,operationPending:operationPending===true,leadNotice:['disconnected','returned','reclaimed'].includes(leadNotice)?leadNotice:undefined,audioEnabled:audioEnabled===true,evidenceEnabled:evidenceEnabled===true,diagnostics:diag,audioState:safeAudioState,audioAlerts:safeAudioAlerts,mode:['high','normal','low'].includes(activeMode)?activeMode:undefined,alerts:alerts.slice(0,8).map(({label,at,span,delay,id,targetUUID,evidence,mapping,senderId,repetitions,pattern})=>{
     const out={label,at,span,delay};
-    if([2,3,4].includes(repetitions))out.repetitions=repetitions;
+    if(pattern==='alternating'&&[4,6].includes(repetitions)){out.pattern=pattern;out.repetitions=repetitions;}
+    else if([2,3,4].includes(repetitions))out.repetitions=repetitions;
     if(alertId(id))out.id=id;
     if(['verified','pending','expired','v1','conflict','interrupted','unavailable'].includes(mapping))out.mapping=mapping;
     if(mapping==='verified'&&uuidId(targetUUID))out.targetUUID=targetUUID.toLowerCase();
     if(Number.isSafeInteger(senderId)&&senderId>0&&senderId<=4294967295)out.senderId=senderId;
-    if(evidence&&typeof evidence.text==='string'&&evidence.text.length<=2048&&[2,3,4].includes(evidence.repetitions)&&evidence.repetitions===(repetitions||3))out.evidence={text:evidence.text,truncated:evidence.truncated===true,repetitions:evidence.repetitions};
+    if(pattern!=='alternating'&&evidence&&typeof evidence.text==='string'&&evidence.text.length<=2048&&[2,3,4].includes(evidence.repetitions)&&evidence.repetitions===(repetitions||3))out.evidence={text:evidence.text,truncated:evidence.truncated===true,repetitions:evidence.repetitions};
     return out;
    })}));
  }catch{return fail(502)}

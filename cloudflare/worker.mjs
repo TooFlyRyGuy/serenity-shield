@@ -10,8 +10,9 @@ const roomId=(key,uuid)=>mac(key,'room:'+uuid);
 const ownerId=(key,uid)=>mac(key,'owner:'+uid);
 const uuidId=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
 const userId=v=>Number.isSafeInteger(v)&&v>0&&v<=4294967295;
+const actions=['arm','status','stop','invite','claim','lead-status','reclaim','leave-lead','lock','unlock','standalone-lock','standalone-unlock'];
 const validMode=v=>['high','normal','low'].includes(v);
-const IDLE_MS=25000, ABSOLUTE_MS=120000, REPLAY_MS=610000, IDENTITY_MS=12000;
+const IDLE_MS=25000, ABSOLUTE_MS=900000, REPLAY_MS=610000, IDENTITY_MS=12000;
 function endpoint(list){
  for(const item of String(list).split(',')){
   if(!item.trim().startsWith('wss://'))continue;
@@ -31,8 +32,8 @@ export default {async fetch(req,env){
   if(!same(req.headers.get('authorization'),'Bearer '+key))return reply(401);
   if(Number(req.headers.get('content-length'))>4096)return reply(413);
   let s;try{const raw=await req.text();if(raw.length>4096)return reply(413);s=JSON.parse(raw)}catch{return reply(400)}
-  if(!validId(s?.room)||!validId(s.user)||!validSession(s.session)||!['arm','status','stop'].includes(s.action)||(s.mode!==undefined&&!validMode(s.mode))||(s.audio!==undefined&&typeof s.audio!=='boolean'))return reply(400);
-  return room(s.room).fetch('https://internal/session',{method:'POST',body:JSON.stringify({room:s.room,owner:ownerId(key,s.user),session:s.session,action:s.action,evidence:s.evidence===true,audio:s.audio===true,mode:s.mode})});
+  if(!validId(s?.room)||!validId(s.user)||!validSession(s.session)||!actions.includes(s.action)||(s.mode!==undefined&&!validMode(s.mode))||(s.audio!==undefined&&typeof s.audio!=='boolean')||(s.action==='invite'&&(!validSession(s.code)||!uuidId(s.participant)))||(s.action==='claim'&&(!validSession(s.code)||!uuidId(s.participant)))||(['lock','unlock','standalone-lock','standalone-unlock'].includes(s.action)&&!validSession(s.operation)))return reply(400);
+  return room(s.room).fetch('https://internal/session',{method:'POST',body:JSON.stringify({room:s.room,owner:ownerId(key,s.user),session:s.session,action:s.action,evidence:s.evidence===true,audio:s.audio===true,mode:s.mode,code:s.code,participant:s.participant,operation:s.operation})});
  }
  if(path!=='/zoom'||req.method!=='POST')return reply(404);
  const ts=req.headers.get('x-zm-request-timestamp');
@@ -71,7 +72,13 @@ export class Room {
  prune(){const now=Date.now();for(const map of [this.used,this.retired])for(const [k,t] of map)if(t<=now)map.delete(k)}
  // Check before every request and media packet; an absent or expired lease is never useful.
  scheduleExpiry(){clearTimeout(this.expiryTimer);if(this.lease)this.expiryTimer=setTimeout(()=>{if(this.isLive())this.scheduleExpiry()},Math.max(1,Math.min(this.lease.deadline,this.lease.absolute)-Date.now()))}
- status(){
+ leadState(){
+  const d=this.lease?.delegation;
+  if(!d)return 'host';
+  if(d.owner)return Date.now()<d.deadline?'cohost':'disconnected';
+  return Date.now()<d.deadline?'invited':'host';
+ }
+ status(leader=true){
   const ctx=this.active,now=Date.now();
   const mapped=a=>{
    const entry=ctx?.alertUsers.get(a.id);
@@ -80,7 +87,7 @@ export class Room {
    // Numeric sender ID is diagnostic ONLY; it is not a waiting-room target.
    const out={...a,senderId:entry.uid};
    if(ctx.version!==2)return {...out,mapping:'v1'};
-   if(ctx.ambiguous.has(entry.uid)||ctx.departed.has(entry.uid))return {...out,mapping:'conflict'};
+   if(ctx.ambiguous.has(entry.uid)||ctx.departed.has(entry.uid)||(ctx.incarnations.get(entry.uid)||0)!==entry.incarnation)return {...out,mapping:'conflict'};
    if(this.full||ctx.generation!==entry.generation||(a.kind==='audio'&&this.audioState!=='active'))return {...out,mapping:'interrupted'};
    if(now>=entry.deadline)return {...out,mapping:'expired'};
    const match=ctx.participants.get(entry.uid);
@@ -89,7 +96,7 @@ export class Room {
   };
   const alerts=this.alerts.map(mapped),audioAlerts=this.audioAlerts.map(mapped);
   const diagnostics=ctx?{protocol:ctx.version,reportedProtocol:ctx.reportedProtocol,identityEvents:ctx.identityEvents,chatIdentityEvents:ctx.chatIdentityEvents,identityMedia:ctx.identityMedia,mappings:ctx.participants.size,rejected:ctx.rejected,conflicts:ctx.ambiguous.size}:undefined;
-  return Response.json({state:this.state,count:this.count,alerts,audioAlerts,audioState:this.audioState,full:this.full,diagnostics,mode:this.lease?.mode||'normal'},{headers:{'Cache-Control':'no-store'}})
+  return Response.json({state:this.state,count:this.count,alerts,audioAlerts,audioState:this.audioState,full:this.full,diagnostics,mode:this.lease?.mode||'normal',leader,leadState:this.leadState(),leadParticipant:this.lease?.delegation?.participant,operationPending:!!this.lease?.operation,leadNotice:this.lease?.leadNotice,audioEnabled:this.lease?.audio===true,evidenceEnabled:this.lease?.evidence===true},{headers:{'Cache-Control':'no-store'}})
  }
  async fetch(req){
   const path=new URL(req.url).pathname;
@@ -97,21 +104,75 @@ export class Room {
   let data;try{data=await req.json()}catch{return reply(400)}
   this.isLive();this.prune();
   if(path==='/session'){
-   const {action,owner,session,room,evidence,mode,audio}=data;
+   const {action,owner,session,room,evidence,mode,audio,code,participant,operation}=data;
    if(!validId(room)||!validSession(session)||typeof owner!=='string'||! /^[a-f0-9]{64}$/.test(owner))return reply(400);
    const current=this.lease;
+   if(this.standaloneOperation&&Date.now()>=this.standaloneOperation.deadline)this.standaloneOperation=null;
+   if(action==='standalone-lock'){
+    if(current||this.standaloneOperation||!validSession(operation))return reply(409);
+    this.standaloneOperation={owner,session,id:operation,deadline:Date.now()+ABSOLUTE_MS};return this.status(true);
+   }
+   if(action==='standalone-unlock'){
+    const op=this.standaloneOperation;if(!op||!same(op.owner,owner)||!same(op.session,session)||!same(op.id,operation))return reply(403);
+    this.standaloneOperation=null;return this.status(true);
+   }
    const matches=current&&same(current.owner,owner)&&same(current.session,session)&&same(current.room,room);
    if(action==='arm'){
-    if(matches)return this.status(); // Retries cannot renew or reset the absolute limit.
-    if(current)return reply(409);
+    if(matches)return this.status(!current.delegation?.owner); // Retries cannot renew or reset the absolute limit.
+    if(current||this.standaloneOperation)return reply(409);
     if(this.retired.has(session))return reply(410);
     const now=Date.now();this.lease={owner,session,room,armedAt:now,deadline:now+IDLE_MS,absolute:now+ABSOLUTE_MS,evidence:evidence===true,audio:audio===true,mode:validMode(mode)?mode:'normal'};
     this.stop('Room authorized / waiting for stream');this.scheduleExpiry();return this.status();
    }
    if(action==='stop'&&!current){this.retire(session);return reply(410)} // cancel even if stop arrives before arm
-   if(!matches)return reply(current?403:410);
-   if(action==='stop'){this.closeLease('Stopped / cleared');return this.status()}
-   if(action==='status'){if(validMode(mode)&&mode!==current.mode){current.mode=mode;this.active?.scan.setMode(mode);this.active?.audioScan?.setMode(mode);}current.deadline=Math.min(Date.now()+IDLE_MS,current.absolute);this.scheduleExpiry();return this.status()}
+   if(!current)return reply(410);
+   const d=current.delegation;
+   const delegate=!!(d?.owner&&same(d.owner,owner)&&same(d.session,session));
+   // The only principal eligible to delegate is the signed original RTMS
+   // operator. A one-use random invitation is delivered privately by that
+   // host to a co-host whose UUID was checked in the native Zoom roster.
+   if(action==='invite'){
+    if(!matches||!this.active||this.state!=='Public chat connected'||current.operation||d?.owner||!validSession(code)||!uuidId(participant))return reply(403);
+    current.leadNotice=null;current.delegation={code:mac(this.env.HOST_KEY,'invite:'+code),participant:participant.toLowerCase(),deadline:Date.now()+120000};
+    return this.status(true);
+   }
+   if(action==='claim'){
+    if(!d||d.owner||!this.active||this.state!=='Public chat connected'||this.full||Date.now()>=d.deadline||current.operation||!validSession(code)||!uuidId(participant)||d.participant!==participant.toLowerCase()||!same(d.code,mac(this.env.HOST_KEY,'invite:'+code))||same(owner,current.owner))return reply(403);
+    d.owner=owner;d.session=session;d.deadline=Date.now()+12000;delete d.code;
+    return this.status(true);
+   }
+   if(action==='lead-status'){
+    if(!delegate||Date.now()>=d.deadline)return reply(403);
+    d.deadline=Date.now()+12000;return this.status(true);
+   }
+   if(action==='reclaim'){
+    if(!matches)return reply(403);
+    if(current.operation)return reply(409);
+    current.delegation=null;current.leadNotice='reclaimed';return this.status(true);
+   }
+   if(action==='leave-lead'){
+    if(!delegate)return reply(403);
+    if(current.operation)return reply(409);
+    current.delegation=null;current.leadNotice='returned';return this.status(false);
+   }
+   const leader=(matches&&!d?.owner)||(delegate&&Date.now()<d.deadline);
+   if(action==='lock'){
+    if(!leader)return reply(403);
+    if(!validSession(operation))return reply(400);
+    if(current.operation)return reply(409);
+    current.operation={owner,session,id:operation};return this.status(true);
+   }
+   if(action==='unlock'){
+    if(!current.operation||!same(current.operation.owner,owner)||!same(current.operation.session,session)||!same(current.operation.id,operation))return reply(403);
+    current.operation=null;return this.status(leader);
+   }
+   if(!matches)return reply(403);
+   if(action==='stop'){if(current.operation&&d?.owner)return reply(409);this.closeLease('Stopped / cleared');return this.status()}
+   if(action==='status'){
+    if(d?.owner&&Date.now()>=d.deadline&&!current.operation){current.delegation=null;current.leadNotice='disconnected';}
+    if(validMode(mode)&&mode!==current.mode){current.mode=mode;this.active?.scan.setMode(mode);this.active?.audioScan?.setMode(mode);}
+    current.deadline=Math.min(Date.now()+IDLE_MS,current.absolute);this.scheduleExpiry();return this.status(!current.delegation?.owner)
+   }
    return reply(400);
   }
   const {event,event_ts,room,id,owner,urls}=data;
@@ -130,19 +191,19 @@ export class Room {
   if(this.used.size>=1024)return reply(429);
   let url;try{url=endpoint(urls)}catch{return reply(400)}
   this.used.set(id,Date.now()+REPLAY_MS);
-  const ctx=this.active={id,url,room,sockets:[],tries:0,generation:0,version:2,reportedProtocol:0,identityEvents:0,chatIdentityEvents:0,identityMedia:0,rejected:0,participants:new Map(),mappingTimes:new Map(),ambiguous:new Set(),departed:new Set(),alertUsers:new Map()};
+  const ctx=this.active={id,url,room,sockets:[],tries:0,generation:0,version:2,reportedProtocol:0,identityEvents:0,chatIdentityEvents:0,identityMedia:0,rejected:0,participants:new Map(),mappingTimes:new Map(),ambiguous:new Set(),departed:new Map(),incarnations:new Map(),alertUsers:new Map()};
   const salt=randomBytes(32);
   ctx.scan=detector(v=>mac(salt,v),(a,match)=>{
    // V2 signaling is the sole authoritative sender -> SDK participant UUID source.
    const alert={...a,id:randomBytes(16).toString('hex')};
-   ctx.alertUsers.set(alert.id,{uid:match.user,generation:ctx.generation,deadline:Math.min(Date.now()+IDENTITY_MS,a.at+15000)});
-   if(this.lease?.evidence===true)alert.evidence={text:match.text.slice(0,2048),truncated:match.text.length>2048,repetitions:a.repetitions};
+   ctx.alertUsers.set(alert.id,{uid:match.user,generation:ctx.generation,incarnation:ctx.incarnations.get(match.user)||0,deadline:Math.min(Date.now()+IDENTITY_MS,a.at+15000)});
+   if(this.lease?.evidence===true&&a.pattern!=='alternating')alert.evidence={text:match.text.slice(0,2048),truncated:match.text.length>2048,repetitions:a.repetitions};
    this.alerts=[alert,...this.alerts].slice(0,8);
    const retained=new Set([...this.alerts,...this.audioAlerts].map(x=>x.id));for(const id of ctx.alertUsers.keys())if(!retained.has(id))ctx.alertUsers.delete(id);
   },this.lease.mode);
   if(this.lease.audio)ctx.audioScan=audioDetector((a,match)=>{
    const alert={...a,kind:'audio',id:randomBytes(16).toString('hex')};
-   ctx.alertUsers.set(alert.id,{uid:match.user,generation:ctx.generation,deadline:Math.min(Date.now()+IDENTITY_MS,a.at+15000)});
+   ctx.alertUsers.set(alert.id,{uid:match.user,generation:ctx.generation,incarnation:ctx.incarnations.get(match.user)||0,deadline:Math.min(Date.now()+IDENTITY_MS,a.at+15000)});
    this.audioAlerts=[alert,...this.audioAlerts].slice(0,8);
    const retained=new Set([...this.alerts,...this.audioAlerts].map(x=>x.id));for(const id of ctx.alertUsers.keys())if(!retained.has(id))ctx.alertUsers.delete(id);
   },this.lease.mode,this.lease.armedAt);
@@ -159,7 +220,7 @@ export class Room {
    if(ctx.audioSocket){try{ctx.audioSocket.close()}catch{}ctx.audioSocket=null;}
    this.audioState=this.lease.audio?'interrupted':'off';
    for(const ws of ctx.sockets)try{ws.close()}catch{}
-   ctx.sockets=[];ctx.participants.clear();ctx.mappingTimes.clear();ctx.ambiguous.clear();ctx.departed.clear();
+   ctx.sockets=[];ctx.participants.clear();ctx.mappingTimes.clear();ctx.ambiguous.clear();ctx.departed.clear();ctx.incarnations.clear();
    if(++ctx.tries>3)return this.stop('Disconnected / restart stream');
    this.state='Reconnecting';if(ctx.version!==1||this.count>0)this.full=true;
    ctx.timer=setTimeout(()=>this.connect(ctx),1000*2**ctx.tries);
@@ -235,8 +296,12 @@ export class Room {
      }
      if(!signal&&ready&&ctx.version===2&&m.msg_type===6&&m.event?.event_code===1002&&Array.isArray(m.event.participants)){
       // A sender that leaves cannot be matched back to a previously observed alert.
-      for(const p of m.event.participants.slice(0,1000))if(userId(p?.user_id)){ctx.departed.add(p.user_id);ctx.participants.delete(p.user_id);ctx.mappingTimes.delete(p.user_id);}
-      if(ctx.departed.size>5000)this.full=true;
+      const departureAt=Number.isSafeInteger(m.event.timestamp)&&Math.abs(m.event.timestamp-Date.now())<10000?m.event.timestamp:Date.now();
+      for(const p of m.event.participants.slice(0,1000))if(userId(p?.user_id)){
+       const uid=p.user_id;ctx.departed.set(uid,departureAt);ctx.incarnations.set(uid,(ctx.incarnations.get(uid)||0)+1);
+       ctx.scan.depart(uid,departureAt);ctx.participants.delete(uid);ctx.mappingTimes.delete(uid);
+      }
+      if(ctx.departed.size>5000||ctx.incarnations.size>5000)this.full=true;
       return;
      }
      if(!signal&&ready&&ctx.version===2&&m.msg_type===6&&m.event?.event_code===4){
@@ -254,7 +319,13 @@ export class Room {
       for(const p of m.event.participants.slice(0,1000)){
        if(!userId(p?.user_id)||!uuidId(p.participant_uuid)){ctx.rejected=Math.min(9999,ctx.rejected+1);continue}
        const uid=p.user_id, uuid=p.participant_uuid.toLowerCase(), prior=ctx.participants.get(uid);
-       if(ctx.ambiguous.has(uid)||ctx.departed.has(uid))continue;
+       if(ctx.ambiguous.has(uid))continue;
+       if(ctx.departed.has(uid)){
+        // A newer authenticated identity can authorize NEW alerts, not
+        // a retained alert from the previous attendance incarnation.
+        if(m.event.timestamp<=ctx.departed.get(uid))continue;
+        ctx.departed.delete(uid);
+       }
        // Conflicting or many-to-one identities are unsafe for automated action.
        const other=[...ctx.participants].find(([key,value])=>key!==uid&&value===uuid);
        if((prior&&prior!==uuid)||other){

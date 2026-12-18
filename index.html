@@ -12,12 +12,13 @@
 <main>
   <header class="brand">
     <div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div>
-    <span class="brandActions"><small data-build>DEVELOPMENT / 23</small>
+    <span class="brandActions"><small data-build>DEVELOPMENT / 24</small>
       <button id="announcementToggle" type="button" class="iconButton" aria-label="App announcements" title="App announcements" aria-controls="announcements" aria-expanded="false"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span id="announcementDot" class="notificationDot" hidden aria-hidden="true"></span></button>
       <button id="settingsToggle" type="button" class="iconButton" hidden aria-label="Settings" title="Settings" aria-controls="settings" aria-expanded="false"><span aria-hidden="true" class="gearGlyph">⚙︎</span></button>
     </span>
     <section id="announcements" class="headerPanel card" hidden aria-label="App announcements">
       <div class="headerPanelTitle"><h2>App announcements</h2><button id="announcementClose" class="iconButton" type="button" aria-label="Close announcements">×</button></div>
+      <article><strong>Development 24</strong><p>Improved repeat detection, longer chat pilot, safer containment after readmission, clearer queue controls, and host-approved co-host Security Lead assignment.</p></article>
       <article><strong>Development 23</strong><p>Experimental AudioGuard level alerts, a meeting security summary, and a developer feedback link. Audio requires opt-in and authorization.</p></article>
       <article><strong>Development 22</strong><p>Audible alerts are enabled by default. Settings and release announcements are now available from the header.</p></article>
       <article><strong>Development 21</strong><p>Possible coordinated disruption detection raises Warning or Critical when multiple verified attendees trigger qualifying security alerts.</p></article>
@@ -29,7 +30,7 @@
         <p>A short chime on this device for new live alerts. Use headphones to keep it discreet; speakers may be picked up by your microphone.</p>
         <label for="mode">Alert sensitivity</label><select id="mode"><option value="normal">Standard</option><option value="high">High</option><option value="low">Low</option></select><p id="rules"></p>
         <label class="setting"><input type="checkbox" id="coordinationEnabled" checked> Detect possible coordinated disruption</label><p>Warning for two distinct verified attendees, Critical for three or more, with qualifying spam, repeated renames or reentry in 30 seconds. Alerts only; no automatic room-wide lockdown.</p>
-        <label class="setting"><input type="checkbox" id="autoSpam" checked> Automatically contain repeated public chat spam</label><p>Moves a uniquely verified attendee to the waiting room. Never targets hosts or co-hosts. Private beta; messages are not deleted.</p><p id="chatRule">3 identical public posts in 5 seconds.</p>
+        <label class="setting"><input type="checkbox" id="autoSpam" checked> Automatically contain repeated public chat spam</label><p>Moves a uniquely verified attendee to the waiting room. Never targets hosts or co-hosts. Private beta; messages are not deleted.</p><p id="chatRule">3 matching public posts in 7 seconds.</p>
         <label class="setting"><input type="checkbox" id="autoRename" checked> Automatically contain repeated renames</label><p>Applies when the verified private chat pilot is connected. Zoom confirmation is still required.</p>
         <label class="setting"><input type="checkbox" id="audioEnabled"> AudioGuard beta — detect sustained loud audio</label><p>Private test only. Enable before starting the public chat pilot, with participant notice and consent. Analyzes levels in memory; no audio recording, transcript, or automatic muting. Requires the additional Zoom audio permission.</p>
         <label class="setting"><input type="checkbox" id="saveEvidence" checked> Save flagged public chat in the incident log</label><p>On by default. Notify participants and obtain appropriate consent before starting the pilot. Turn off before starting if you do not want flagged text saved. No private chat or video is captured.</p>
@@ -42,6 +43,16 @@
       <button id="action" disabled>Connecting…</button>
     </div>
     <div id="host" hidden>
+      <details id="leadPanel" class="card" hidden aria-label="Security Lead">
+        <summary><strong id="leadStatus" role="status">Security Lead</strong></summary>
+        <div id="leadHostControls" hidden>
+          <label for="leadSelect">Assign a current Zoom co-host</label><select id="leadSelect"><option value="">Select a co-host…</option></select>
+          <button id="leadInvite" disabled>Create private assignment code</button><p id="leadCode" hidden></p><p id="leadInstruction" role="status">Start public chat monitoring to assign a co-host.</p>
+          <button id="leadReclaim" disabled>Reclaim Security Lead</button>
+        </div>
+        <div id="leadJoinControls" hidden><label for="leadInput">Private assignment code from host</label><input id="leadInput" type="text" autocomplete="off" maxlength="32" spellcheck="false"><button id="leadJoin">Accept Security Lead</button><p id="leadJoinNote" role="status"></p></div>
+        <button id="leadLeave" hidden>Return controls to host</button>
+      </details>
       <div id="primaryStack" class="dashboardStack">
       <div hidden id="panel">
         <section id="alertCard" aria-label="Room status and alerts">
@@ -57,7 +68,7 @@
           </div>
           <div id="alertActions" class="alertActions" hidden><button id="jump" hidden>Review alerts</button><button id="clearAll" hidden aria-label="Clear all alerts, keep incident log">Clear all</button></div>
           <p id="containmentProgress" role="status" hidden></p>
-          <button id="resumeContainment" hidden title="Only resume after checking that the previous Zoom confirmation is closed">Resume queue after checking Zoom</button>
+          <button id="resumeContainment" hidden title="Check the named attendee and close the native Zoom confirmation first; this does not mark the move confirmed">I checked Zoom — resume queue</button>
           <details id="review" hidden><summary id="summary">Alert review</summary>
             <p>Confirm waiting-room requests in Zoom. Reviewing or clearing an alert cancels its queued request, not a request already sent to Zoom.</p>
             <ol id="inbox"></ol><button id="clearDone">Clear reviewed</button>
@@ -69,23 +80,26 @@
       <section id="emergencyCard" class="emergency card" aria-label="Emergency controls">
         <button id="drill" disabled aria-describedby="lockdownDescription">Emergency lockdown</button>
         <p id="lockdownDescription">Mute, camera-off requests and waiting room. Not full suspension.</p>
+        <div class="readiness"><strong>Be ready before disruption occurs</strong><p>Pop Serenity Shield into a separate window. Keep Zoom’s <strong>Host tools → Participants</strong> open and ready.</p><p>For a coordinated attack, use Zoom’s <strong>Suspend Participant Activities</strong> immediately. Do not wait for individual containment.</p></div>
         <p id="result" role="status">Ready — no meeting controls changed.</p>
         <details id="emergencyHelp"><summary>Full suspension in Zoom</summary>
-          <p>Open <strong>Host tools</strong> in Zoom and select <strong>Suspend Participant Activities</strong> (under Participants in some clients). Confirm in Zoom. Chat and sharing remain available after Serenity Shield’s partial lockdown; participants may restart media.</p>
-          <p>Use <strong>Lock Meeting</strong> to block new arrivals. Restore permissions and unlock entry in Zoom when ready.</p>
+          <p>In Zoom, choose <strong>Host tools → Participants → Suspend Participant Activities</strong> and confirm. This is the native room-wide response; it stops participant media and sharing, locks entry, and may disable Zoom Apps including Serenity Shield.</p>
+          <p>Verify all participant permissions are off, including chat, screen sharing, renaming, self-unmute and starting video. If any remain enabled, turn them off in Zoom. Restore only the permissions you want after the room is secure.</p>
+          <p>Serenity Shield’s lockdown is partial. Use Zoom’s controls for full suspension and recovery.</p>
         </details>
       </section>
         <section id="chat" hidden class="card" aria-label="ChatGuard">
           <div class="chatHead"><h2>Public chat</h2><strong id="chatState" role="status">Off</strong></div>
           <p id="evidenceNotice" class="evidenceNotice">Saves flagged public chat only. Notify participants and obtain consent before starting; opt out in Settings.</p>
-          <button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p><p class="audioState">AudioGuard beta: <strong id="audioState" role="status">Off</strong></p>
+          <button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p>
           <details><summary>Chat test tools</summary><p id="chatDiag" aria-live="polite">Identity diagnostics will appear after connecting.</p><button id="chatTest">Simulate 3 repeated posts</button></details>
         </section>
+        <section class="card" id="audioCard" aria-label="AudioGuard beta"><div class="chatHead"><h2>AudioGuard beta</h2><strong id="audioState" role="status">Off</strong></div><p>Optional loud-level alerts only. Enable in Settings before starting the shared monitoring stream. No recording or automatic mute.</p></section>
       </div>
       <div id="detailStack" class="dashboardStack">
         <details id="roomCard" hidden class="card" aria-label="Room activity">
           <summary>Room activity</summary>
-          <div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div>
+          <div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joins</div><div><b id="leaves">0</b>Leaves</div><div><b id="names">0</b>Renames</div></div>
           <div id="signals"></div>
           <details id="recentActivity" open><summary>Recent activity</summary><ol id="feed"></ol></details>
         </details>
