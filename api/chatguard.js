@@ -29,20 +29,29 @@ module.exports=async function(req,res){
  let ctx;
  try{ctx=verified(req.headers['x-zoom-context'],secret)}catch{return fail(401)}
  if(!ids.split(',').map(s=>s.trim()).includes(ctx.uid))return fail(403);
- const action=req.headers['x-chatguard-action'],session=req.headers['x-chatguard-session'],mode=req.headers['x-chatguard-mode'];
+ const action=req.headers['x-chatguard-action'],session=req.headers['x-chatguard-session'],mode=req.headers['x-chatguard-mode'],audio=req.headers['x-audioguard'];
+ if(audio!==undefined&&!['0','1'].includes(audio))return fail(400);
  if(mode!==undefined&&!['high','normal','low'].includes(mode))return fail(400);
  if(!['arm','status','stop'].includes(action)||typeof session!=='string'||! /^[a-f0-9]{32}$/.test(session))return fail(400);
  try{
   const target=new URL('/session',url);
   if(target.protocol!=='https:'||target.username||target.password)return fail(503);
-  const response=await fetch(target,{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({room:ctx.mid,user:ctx.uid,session,action,evidence:action==='arm'&&req.headers['x-chatguard-evidence']==='1',mode}),redirect:'error',signal:AbortSignal.timeout(3500)});
+  const response=await fetch(target,{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({room:ctx.mid,user:ctx.uid,session,action,evidence:action==='arm'&&req.headers['x-chatguard-evidence']==='1',mode,...(action==='arm'&&audio==='1'?{audio:true}:{})}),redirect:'error',signal:AbortSignal.timeout(3500)});
   if(!response.ok)return fail([403,409,410,429,503].includes(response.status)?response.status:502);
-  const {count,state,alerts,full,diagnostics,mode:activeMode}=await response.json();
+  const {count,state,alerts,full,diagnostics,mode:activeMode,audioState,audioAlerts}=await response.json();
   if(!Number.isSafeInteger(count)||count<0||typeof state!=='string'||!Array.isArray(alerts)||typeof full!=='boolean')return fail(502);
   res.setHeader('Content-Type','application/json');
   const diag={};
   for(const k of ['protocol','reportedProtocol','identityEvents','chatIdentityEvents','identityMedia','mappings','rejected','conflicts'])if(Number.isSafeInteger(diagnostics?.[k])&&diagnostics[k]>=0&&diagnostics[k]<=9999)diag[k]=diagnostics[k];
-  res.end(JSON.stringify({count,state,full,diagnostics:diag,mode:['high','normal','low'].includes(activeMode)?activeMode:undefined,alerts:alerts.slice(0,8).map(({label,at,span,delay,id,targetUUID,evidence,mapping,senderId,repetitions})=>{
+  const safeAudioState=['off','waiting','connecting','connected','active','unavailable','interrupted'].includes(audioState)?audioState:undefined;
+  const safeAudioAlerts=Array.isArray(audioAlerts)?audioAlerts.slice(0,8).flatMap(a=>{
+    if(!alertId(a?.id)||!Number.isSafeInteger(a.at)||!Number.isSafeInteger(a.duration)||a.duration<1000||a.duration>30000||!Number.isSafeInteger(a.levelDb)||a.levelDb<-96||a.levelDb>0||!['microphone','shared'].includes(a.source))return [];
+    const out={id:a.id,at:a.at,duration:a.duration,levelDb:a.levelDb,source:a.source};
+    if(['verified','pending','expired','v1','conflict','interrupted','unavailable'].includes(a.mapping))out.mapping=a.mapping;
+    if(a.mapping==='verified'&&uuidId(a.targetUUID))out.targetUUID=a.targetUUID.toLowerCase();
+    return [out];
+  }):[];
+  res.end(JSON.stringify({count,state,full,diagnostics:diag,audioState:safeAudioState,audioAlerts:safeAudioAlerts,mode:['high','normal','low'].includes(activeMode)?activeMode:undefined,alerts:alerts.slice(0,8).map(({label,at,span,delay,id,targetUUID,evidence,mapping,senderId,repetitions})=>{
     const out={label,at,span,delay};
     if([2,3,4].includes(repetitions))out.repetitions=repetitions;
     if(alertId(id))out.id=id;
