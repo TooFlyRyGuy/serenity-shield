@@ -51,7 +51,7 @@ function tracker(){
      if(n.return>=returns)repeats=true;
      if(!next.has(id)|| (n.rename<Math.max(2,rename-1)&&n.return<returns))continue;
      if(!labels.has(id))labels.set(id,++serial);
-     people.push({id,label:'Guest '+labels.get(id),reason:[n.rename&&n.rename+' renames',n.return&&n.return+' returns'].filter(Boolean).join(', '),risk:n.rename>=rename&&n.return>=returns?'Warning':'Caution'});
+     people.push({id,label:'Guest '+labels.get(id),renameCount:n.rename,reason:[n.rename&&n.rename+' renames',n.return&&n.return+' returns'].filter(Boolean).join(', '),risk:n.rename>=rename&&n.return>=returns?'Warning':'Caution'});
    }
    if(repeats)flags.push('Rapid reentry');
    const tier=Math.max(flags.length,people.length?1:0);
@@ -67,11 +67,11 @@ function reviewQueue(){
     active=new Set(reasons);
     if(!tier||!fresh)return false;
     const message=[...flags,...people.map(p=>p.label+' / '+p.reason)].join(' | ');
-    items.unshift({seq:++seq,stamp,tier,message,done:false});
+    items.unshift({seq:++seq,stamp,tier,message,done:false,created:Date.now(),targets:people.filter(p=>p.id.startsWith('u:')&&p.reason.includes('renames')).map(p=>({uuid:p.id.slice(2),label:p.label,reason:p.reason}))});
     items.length=Math.min(items.length,8);
     return true;
   }
-  return {addChat(message,stamp){items.unshift({seq:++seq,stamp,tier:1,message,done:false});items.length=Math.min(items.length,8)},update,list:()=>items,clear:()=>{items=items.filter(i=>!i.done)}};
+  return {addRename(message,stamp,uuid,chatEpoch){const item={seq:++seq,stamp,tier:1,message,done:false,created:Date.now(),chatEpoch,automatic:true,targets:[{uuid}]};items.unshift(item);items.length=Math.min(items.length,8);return item},addChat(message,stamp,chatEpoch=null){items.unshift({seq:++seq,stamp,tier:1,message,done:false,created:Date.now(),chatEpoch});items.length=Math.min(items.length,8)},update,list:()=>items,clear:()=>{items=items.filter(i=>!i.done)}};
 }
 async function emergencyLockdown({sdk,available,active,limit,report}){
  const results=[];
@@ -122,13 +122,96 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('main>section>small').textContent='DEVELOPMENT / 08';
+  document.querySelector('main>section>small').textContent='DEVELOPMENT / 09';
   let unsupported=new Set();
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
   
   let scan=tracker(), queue=reviewQueue();
   const levels=['Normal','Caution','Warning','Critical'];
+  let containmentRoster=[], containmentHost='', containmentBusy=false;
+  let privatePilotConnected=false, autoAttempted=new Set();
+  const autoRename=document.createElement('input');autoRename.type='checkbox';autoRename.id='autoRename';autoRename.disabled=true;
+  const autoLabel=document.createElement('label');autoLabel.htmlFor='autoRename';autoLabel.append(autoRename,document.createTextNode(' Automatically contain repeated renames (private test only)'));
+  el('chatToggle').after(autoLabel);
+  const autoActive=()=>autoRename.checked&&!autoRename.disabled&&privatePilotConnected&&chatEnabled;
+  const isAttendee=p=>/^(attendee|participant)$/i.test(p?.role||'')&&typeof p.participantUUID==='string'&&p.participantUUID.length>0&&typeof p.screenName==='string'&&p.screenName.trim().length>0;
+  function candidates(rows,host){
+    if(!Array.isArray(rows))return [];
+    return rows.filter(p=>isAttendee(p)&&p.participantUUID!==host&&rows.filter(q=>q.participantUUID===p.participantUUID).length===1);
+  }
+  function freshAlert(item){
+    return running&&!item.done&&queue.list().includes(item)&&Date.now()-item.created<120000&&
+      (item.chatEpoch==null||(chatEnabled&&item.chatEpoch===chatEpoch));
+  }
+  async function containTarget(item,target,manual){
+    if(containmentBusy||!freshAlert(item))return;
+    const token=generation, expectedHost=containmentHost, active=()=>token===generation&&freshAlert(item)&&(!item.automatic||autoActive());
+    const setStatus=message=>{item.containmentStatus=message;if(token===generation&&queue.list().includes(item))renderQueue()};
+    if(!expectedHost||!['getUserContext','getMeetingParticipants','putParticipantToWaitingRoom','getWaitingRoomParticipants'].every(available)){
+      setStatus('Containment unavailable: check Zoom client and app permissions.');return;
+    }
+    containmentBusy=true; item.containmentStatus='Checking live attendee identity…';renderQueue();
+    let issued=false;
+    try{
+      const user=await limit(sdk.getUserContext());
+      if(!active()||!allowed(user.role)||user.participantUUID!==expectedHost)throw Error('Host or session changed');
+      const {participants}=await limit(sdk.getMeetingParticipants());
+      if(!active())throw Error('Alert expired');
+      const live=candidates(participants,user.participantUUID).find(p=>p.participantUUID===target.participantUUID);
+      if(!live)throw Error('Attendee left or role changed');
+      if(manual&&(live.screenName!==target.screenName||participants.filter(p=>p.screenName===live.screenName).length!==1))throw Error('Sender name changed or is ambiguous; review again');
+      const now=await limit(sdk.getUserContext());
+      if(!active()||!allowed(now.role)||now.participantUUID!==expectedHost)throw Error('Host or session changed');
+      issued=true;
+      await limit(sdk.putParticipantToWaitingRoom({participantUUID:live.participantUUID}));
+      item.contained=true;
+      if(!active()){return;}
+      const waiting=await limit(sdk.getWaitingRoomParticipants());
+      const verified=Array.isArray(waiting.participants)&&waiting.participants.some(p=>p.participantUUID===live.participantUUID);
+      item.containmentStatus=verified?'Contained: '+live.screenName+' is in the waiting room.':'Move requested for '+live.screenName+'; verify in Zoom.';
+      if(manual)item.containmentStatus+=' Existing messages were not deleted.';
+    }catch{
+      item.contained=issued;
+      item.containmentStatus=issued?'Move not independently confirmed. Verify in Zoom before retrying.':'No change made: attendee, host, alert, or permission could not be verified.';
+    }finally{
+      containmentBusy=false;if(token===generation&&queue.list().includes(item))renderQueue();
+    }
+  }
+  async function automaticRename(report){
+    if(!autoActive()||containmentBusy)return;
+    const [,threshold]=limits[el('mode').value]||limits.normal;
+    for(const p of report.people){
+      if(!autoActive()||containmentBusy||!p.id.startsWith('u:')||p.renameCount<threshold||autoAttempted.has(p.id))continue;
+      const live=candidates(containmentRoster,containmentHost).find(q=>q.participantUUID===p.id.slice(2));if(!live)continue;
+      autoAttempted.add(p.id);
+      const item=queue.addRename('Automatic containment / '+p.label+' / '+p.renameCount+' renames in 30s',new Date().toLocaleTimeString(),live.participantUUID,chatEpoch);
+      await containTarget(item,live,false);
+      break;
+    }
+  }
+  function actionsFor(item,li){
+    if(item.containmentStatus){const p=document.createElement('p');p.textContent=item.containmentStatus;p.setAttribute('role','status');li.append(p);}
+    if(item.done||item.contained||item.automatic||(!item.targets?.length&&item.chatEpoch==null))return;
+    if(!freshAlert(item)){const p=document.createElement('p');p.textContent='Containment unavailable: alert is no longer active.';li.append(p);return;}
+    const list=candidates(containmentRoster,containmentHost);
+    if(item.targets?.length){
+      for(const target of item.targets){
+        const live=list.find(p=>p.participantUUID===target.uuid);if(!live)continue;
+        const btn=document.createElement('button');btn.textContent='Contain '+live.screenName;btn.disabled=containmentBusy;
+        btn.title='Move '+live.screenName+' to the waiting room';btn.onclick=()=>containTarget(item,live,false);li.append(btn);
+      }
+      return;
+    }
+    const note=document.createElement('p');note.textContent='Confirm the sender in Zoom chat, then select them below. Chat sender matching is not yet verified.';li.append(note);
+    const sel=document.createElement('select');sel.setAttribute('aria-label','Confirmed sender in Zoom chat');
+    sel.add(new Option('Select confirmed sender…',''));
+    for(const p of list.filter(p=>containmentRoster.filter(q=>q.screenName===p.screenName).length===1))sel.add(new Option(p.screenName,p.participantUUID));
+    const btn=document.createElement('button');btn.textContent='Contain participant';btn.disabled=true;
+    sel.disabled=containmentBusy;sel.onchange=()=>{btn.disabled=containmentBusy||!sel.value};
+    btn.onclick=()=>{const p=list.find(q=>q.participantUUID===sel.value);if(p)void containTarget(item,p,true)};
+    li.append(sel,btn);
+  }
   function renderQueue(){
     const items=queue.list(), pending=items.filter(i=>!i.done).length;
     el('review').hidden=!items.length;
@@ -145,7 +228,7 @@ else {
       const button=document.createElement('button');
       button.textContent=item.done?'Reopen':'Mark reviewed';
       button.onclick=()=>{item.done=!item.done;renderQueue()};
-      li.append(p,button);
+      li.append(p); actionsFor(item,li); li.append(button);
       return li;
     }));
   }
@@ -249,6 +332,7 @@ async function startPilot(epoch,hostId){
  }
 }
 function clearChat(){
+ privatePilotConnected=false;autoRename.checked=false;autoRename.disabled=true;autoAttempted.clear();
  el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
  el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();
  write('chatState','Off');write('chatToggle',rtmsOwned?'Stop public chat pilot':'Start public chat pilot');
@@ -258,7 +342,7 @@ function clearChat(){
 function chatReport(a,practice=false){
  const tag=practice?'Practice':'ChatGuard';
  const message=tag+' / '+a.label+' / 3 identical posts in '+a.span+' ms';
- queue.addChat(message,new Date(a.at).toLocaleTimeString());
+ queue.addChat(message,new Date(a.at).toLocaleTimeString(),practice?null:chatEpoch);
  renderQueue();
  write('chatNote',message+'. Review in Zoom before acting.');
 }
@@ -304,7 +388,10 @@ async function checkChat(epoch){
    }
    throw Error();
   }
-  feedTone(!data.full&&data.state==='Public chat connected'?'live':'waiting');
+  privatePilotConnected=!data.full&&data.state==='Public chat connected';
+  autoRename.disabled=!privatePilotConnected;
+  if(!privatePilotConnected)autoRename.checked=false;
+  feedTone(privatePilotConnected?'live':'waiting');
   write('chatState',data.full?'Partial coverage':data.state+' / '+data.count+' posts');
   const current=new Set();
   for(const a of data.alerts.slice().reverse()){
@@ -330,7 +417,7 @@ el('chatTest').onclick=()=>{
 };
 
 function reset(title,note,host=false) { clearChat();
-    queue=reviewQueue(); renderQueue(); el("review").open=false; scan=tracker(); write("signals",""); write("level",""); generation++; clearTimeout(timer); running=false; previous=null; log=[]; events=[];
+    containmentRoster=[]; containmentHost=''; queue=reviewQueue(); renderQueue(); el("review").open=false; scan=tracker(); write("signals",""); write("level",""); generation++; clearTimeout(timer); running=false; previous=null; log=[]; events=[];
     totals={joins:0,leaves:0,names:0};
     el('panel').hidden=true; el('host').hidden=!host;
     write('state',title); write('note',note); write('alert',''); write('count','-');
@@ -353,6 +440,7 @@ function reset(title,note,host=false) { clearChat();
       if(running) {
         const {participants}=await limit(sdk.getMeetingParticipants());
         if(token!==generation)return;
+        containmentRoster=participants; containmentHost=user.participantUUID;
         const {next,...delta}=compare(previous,participants);
         const report=scan(previous,next,Date.now(),el("mode").value); previous=next;
         const now=Date.now();
@@ -366,6 +454,7 @@ function reset(title,note,host=false) { clearChat();
         keys.forEach(k=>write(k,totals[k]+=delta[k]));
         write('count',next.size); el('panel').hidden=false;
         display(report); if(queue.update(report,stamp))renderQueue();
+        void automaticRename(report);
         write('state','Monitoring this room'); write('note','Updated '+stamp+' - Totals since start');
       }
       timer=setTimeout(()=>sample(token),3000);
@@ -389,7 +478,7 @@ function reset(title,note,host=false) { clearChat();
   window.addEventListener('pagehide',()=>reset('Monitoring off','Reopen to reconnect.'));
   (async()=>{
     try {
-      const config=await limit(sdk.config({version:'0.16',capabilities:['getRunningContext','getUserContext','getMeetingParticipants','getAppContext','getSupportedJsApis','toggleParticipantMediaAudio','toggleParticipantMediaVideo','getWaitingRoomState','setWaitingRoomState','startRTMS','stopRTMS','getRTMSStatus']}));
+      const config=await limit(sdk.config({version:'0.16',capabilities:['getRunningContext','getUserContext','getMeetingParticipants','getAppContext','getSupportedJsApis','toggleParticipantMediaAudio','toggleParticipantMediaVideo','getWaitingRoomState','setWaitingRoomState','putParticipantToWaitingRoom','getWaitingRoomParticipants','startRTMS','stopRTMS','getRTMSStatus']}));
       unsupported=new Set(config.unsupportedApis||[]);
       if(config.runningContext!=='inMeeting')return reset('Outside a meeting','Open Serenity Shield in a Zoom meeting.');
       if(!allowed((await limit(sdk.getUserContext())).role))return reset('Host or co-host only','The dashboard is available to hosts and co-hosts.');
