@@ -1,5 +1,7 @@
 'use strict';
 const crypto=require('node:crypto');
+const uuidId=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
+const alertId=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
 const identifier=v=>typeof v==='string'&&v.length>0&&v.length<=256&&!/[\x00-\x20\x7f]/.test(v);
 function verified(encoded,secret){
  if(typeof encoded!=='string'||encoded.length>8192||!/^[\w+\/-]+={0,2}$/.test(encoded))throw Error();
@@ -32,11 +34,17 @@ module.exports=async function(req,res){
  try{
   const target=new URL('/session',url);
   if(target.protocol!=='https:'||target.username||target.password)return fail(503);
-  const response=await fetch(target,{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({room:ctx.mid,user:ctx.uid,session,action}),redirect:'error',signal:AbortSignal.timeout(3500)});
+  const response=await fetch(target,{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({room:ctx.mid,user:ctx.uid,session,action,evidence:action==='arm'&&req.headers['x-chatguard-evidence']==='1'}),redirect:'error',signal:AbortSignal.timeout(3500)});
   if(!response.ok)return fail([403,409,410,429,503].includes(response.status)?response.status:502);
   const {count,state,alerts,full}=await response.json();
   if(!Number.isSafeInteger(count)||count<0||typeof state!=='string'||!Array.isArray(alerts)||typeof full!=='boolean')return fail(502);
   res.setHeader('Content-Type','application/json');
-  res.end(JSON.stringify({count,state,full,alerts:alerts.slice(0,8).map(({label,at,span,delay})=>({label,at,span,delay}))}));
+  res.end(JSON.stringify({count,state,full,alerts:alerts.slice(0,8).map(({label,at,span,delay,id,targetUUID,evidence})=>{
+    const out={label,at,span,delay};
+    if(alertId(id))out.id=id;
+    if(uuidId(targetUUID))out.targetUUID=targetUUID.toLowerCase();
+    if(evidence&&typeof evidence.text==='string'&&evidence.text.length<=2048&&evidence.repetitions===3)out.evidence={text:evidence.text,truncated:evidence.truncated===true,repetitions:3};
+    return out;
+   })}));
  }catch{return fail(502)}
 };
