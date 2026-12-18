@@ -16,6 +16,8 @@ function recent(log,time,delta) {
   return [...log,{time,...delta}].filter(e=>time-e.time<30000);
 }
 
+const chatThresholds={high:2,normal:3,low:4};
+const chatLimit=mode=>chatThresholds[mode]||3;
 const limits={high:[3,2,1],normal:[5,3,2],low:[10,5,3]};
 function allowed(role){return /^(host|co[- ]?host)$/i.test(role)}
 function tracker(){
@@ -141,7 +143,7 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('main>section>small').textContent='DEVELOPMENT / 12';
+  document.querySelector('main>section>small').textContent='DEVELOPMENT / 13';
   let unsupported=new Set();
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
@@ -150,7 +152,7 @@ else {
   const levels=['Normal','Caution','Warning','Critical'];
   let containmentRoster=[], containmentHost='', containmentBusy=false;
   let privatePilotConnected=false, autoAttempted=new Set(), chatAttempted=new Set();
-  let chatEvidenceEnabled=false;
+  let chatEvidenceEnabled=false;const chatPending=new Map();
   const autoRename=el('autoRename'),autoSpam=el('autoSpam'),saveEvidence=el('saveEvidence');
   const autoActive=()=>autoRename.checked&&!autoRename.disabled&&privatePilotConnected&&chatEnabled;
   const spamActive=()=>autoSpam.checked&&!autoSpam.disabled&&privatePilotConnected&&chatEnabled;
@@ -166,8 +168,8 @@ else {
   }
   async function containTarget(item,target,manual){
     if(containmentBusy||!freshAlert(item))return;
-    const roleOK=r=>item.automatic==='spam'?originalHostRole(r):allowed(r);
-    const token=generation, expectedHost=containmentHost, active=()=>token===generation&&freshAlert(item)&&(!item.automatic||automaticActive(item));
+    const roleOK=r=>!manual&&item.automatic==='spam'?originalHostRole(r):allowed(r);
+    const token=generation, expectedHost=containmentHost, active=()=>token===generation&&freshAlert(item)&&(manual||!item.automatic||automaticActive(item));
     const setStatus=message=>{item.containmentStatus=message;if(token===generation&&queue.list().includes(item))renderQueue()};
     if(!expectedHost||!['getUserContext','getMeetingParticipants','putParticipantToWaitingRoom','getWaitingRoomParticipants'].every(available)){
       setStatus('Containment unavailable: check Zoom client and app permissions.');return;
@@ -179,8 +181,8 @@ else {
       if(!active()||!roleOK(user.role)||user.participantUUID!==expectedHost)throw Error('Host or session changed');
       const {participants}=await limit(sdk.getMeetingParticipants());
       if(!active())throw Error('Alert expired');
-      const live=item.automatic==='spam'?chatTarget(participants,user.participantUUID,item.targetUUID):candidates(participants,user.participantUUID).find(p=>p.participantUUID===target.participantUUID);
-      if(!live)throw Error('Attendee left or role changed');
+      const live=!manual&&item.automatic==='spam'?chatTarget(participants,user.participantUUID,item.targetUUID):candidates(participants,user.participantUUID).find(p=>p.participantUUID===target.participantUUID);
+      if(!live){setStatus('No change made: sender UUID did not match exactly one live ordinary attendee.');return;}
       if(manual&&(live.screenName!==target.screenName||participants.filter(p=>p.screenName===live.screenName).length!==1))throw Error('Sender name changed or is ambiguous; review again');
       const now=await limit(sdk.getUserContext());
       if(!active()||!roleOK(now.role)||now.participantUUID!==expectedHost)throw Error('Host or session changed');
@@ -214,16 +216,14 @@ else {
   async function automaticChat(item){
    if(!spamActive()||item.chatEpoch!==chatEpoch||!freshAlert(item)||!Number.isSafeInteger(item.alertAt)||Date.now()-item.alertAt>15000||item.alertAt>Date.now()+2000)return;
    if(!item.targetUUID){item.containmentStatus='Automatic containment unavailable: sender identity not verified. Select the sender manually.';renderQueue();return;}
-   const live=chatTarget(containmentRoster,containmentHost,item.targetUUID);
-   if(!live){item.containmentStatus='Automatic containment skipped: sender is not a uniquely verified attendee.';renderQueue();return}
    if(chatAttempted.has(item.targetUUID)){item.containmentStatus='A move was already attempted for this sender; review in Zoom.';renderQueue();return}
    if(containmentBusy){item.containmentStatus='Another containment is in progress; review this alert.';renderQueue();return}
    chatAttempted.add(item.targetUUID);item.automatic='spam';
-   await containTarget(item,live,false);
+   await containTarget(item,{participantUUID:item.targetUUID},false);
   }
   function actionsFor(item,li){
     if(item.containmentStatus){const p=document.createElement('p');p.textContent=item.containmentStatus;p.setAttribute('role','status');li.append(p);}
-    if(item.done||item.contained||item.automatic||(!item.targets?.length&&item.chatEpoch==null))return;
+    if(item.done||item.contained||item.automatic==='rename'||(!item.targets?.length&&item.chatEpoch==null))return;
     if(!freshAlert(item)){const p=document.createElement('p');p.textContent='Containment unavailable: alert is no longer active.';li.append(p);return;}
     const list=candidates(containmentRoster,containmentHost);
     if(item.targets?.length){
@@ -246,8 +246,8 @@ else {
   function renderQueue(){
     const items=queue.list(), pending=items.filter(i=>!i.done).length;
     el('review').hidden=!items.length;
-    el('jump').hidden=!pending;
-    write('jump','Review alerts ('+pending+')');
+    el('jump').hidden=!items.length;
+    write('jump','Review alerts ('+pending+')');el('alertActions').hidden=!items.length;
     write('summary','Alert review / '+pending+' pending');
     el('clearDone').hidden=pending===items.length;el('clearAll').hidden=!items.length;renderLog();
     el('inbox').replaceChildren(...items.map(item=>{
@@ -271,12 +271,12 @@ else {
    el('logList').replaceChildren(...logs.slice(0,20).map(item=>{
      const li=document.createElement('li');li.textContent=item.stamp+' / '+item.message+(item.done?' / Reviewed':'');
      if(item.containmentStatus){const p=document.createElement('p');p.textContent=item.containmentStatus;li.append(p)}
-     if(item.evidence){const p=document.createElement('p');p.textContent='Flagged public chat (3 repeats): '+item.evidence.text+(item.evidence.truncated?' [truncated]':'');li.append(p)}
+     if(item.evidence){const p=document.createElement('p');p.textContent='Flagged public chat ('+item.evidence.repetitions+' repeats): '+item.evidence.text+(item.evidence.truncated?' [truncated]':'');li.append(p)}
      return li;
    }));
    if(el('logExport').hidden===false)el('logExport').value=logText();
   }
-  function logText(){return JSON.stringify({app:'Serenity Shield',build:12,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse()},null,2)}
+  function logText(){return JSON.stringify({app:'Serenity Shield',build:13,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse()},null,2)}
   el('clearDone').onclick=()=>{queue.clear();renderQueue()};
   el('clearAll').onclick=()=>{queue.archiveAll();renderQueue();el('review').open=false;};
   el('showLog').onclick=()=>{const t=el('logExport');t.hidden=!t.hidden;if(!t.hidden){t.value=logText();t.focus();t.select?.()}};
@@ -288,7 +288,9 @@ else {
 
   function rules(){
     const [a,b,c]=limits[el('mode').value]||limits.normal;
-    write('rules','In 30 seconds: '+a+' arrivals, '+b+' total renames or '+c+' same-ID return(s). Individual alerts start at '+Math.max(2,b-1)+' renames. Changes apply next check.');
+    write('rules','In 30 seconds: '+a+' arrivals, '+b+' total renames or '+c+' same-ID return(s). Individual alerts start at '+Math.max(2,b-1)+' renames.');
+    write('chatRule',chatLimit(el('mode').value)+' identical public posts in 5 seconds. Changes apply on the next chat check.');
+    write('chatTest','Simulate '+chatLimit(el('mode').value)+' repeated posts');
   }
   el('mode').onchange=rules; rules();
   function display(report){
@@ -310,9 +312,15 @@ else {
   }
   'use strict';
 // One instance per stream. Store derived keys only.
-function detector(key,report) {
+const thresholds={high:2,normal:3,low:4};
+const windowMs=5000;
+function detector(key,report,mode='normal') {
  const seen=new Map(),groups=new Map(),aliases=new Map();
- let serial=0;
+ let serial=0, threshold=thresholds[mode]||3, since=-Infinity;
+ function setMode(next,now=Date.now()){
+  if(!Object.hasOwn(thresholds,next)||next===mode)return;
+  mode=next;threshold=thresholds[next];groups.clear();since=now;
+ }
  function purge(now){
   for(const [id,t] of seen)if(now-t>60000)seen.delete(id);
   for(const [id,g] of groups)if(now-g.last>15000)groups.delete(id);
@@ -329,25 +337,29 @@ function detector(key,report) {
   if(seen.has(mid))return 'retry';
   if(seen.size>=5000)return 'capacity';
   seen.set(mid,now);
+  if(t<since)return 'accepted'; // Do not combine posts across a settings change.
   const who=key('sender'+user), fingerprint=key(user+'|'+c.data);
   const g=groups.get(fingerprint)||{times:[],until:-1};
   g.last=now;groups.set(fingerprint,g);
   g.times=g.times.filter(x=>x>=now-15000);
   g.times.push(t);g.times.sort((a,b)=>a-b);
   const i=g.times.indexOf(t);
-  for(let j=Math.max(0,i-2);j<=Math.min(i,g.times.length-3);j++){
-   const end=g.times[j+2],span=end-g.times[j];
-   if(span>10000||end<=g.until)continue;
-   g.until=end+10000;
+  for(let j=Math.max(0,i-threshold+1);j<=Math.min(i,g.times.length-threshold);j++){
+   const end=g.times[j+threshold-1],span=end-g.times[j];
+   if(span>windowMs||end<=g.until)continue;
+   g.until=end+windowMs;
    const a=aliases.get(who)||{label:'Guest '+(++serial)};
    a.last=now;aliases.set(who,a);
-   report({label:a.label,at:end,span,delay:Math.max(0,now-end)});
+   // Sender id and text are passed transiently to the caller only on a confirmed match.
+   report({label:a.label,at:end,span,repetitions:threshold,delay:Math.max(0,now-end)}, {user, text:c.data});
    return 'alert';
   }
   return 'accepted';
  }
- return {accept,purge};
+ return {accept,purge,setMode};
 }
+
+
 // Installed inside the existing dashboard scope. Use the existing lifecycle and alert review.
 let chatEpoch=0,chatTimer,chatSeen=new Set(),chatEnabled=false,chatSession=null,chatSessionRequested=false;
 const originalHostRole=role=>typeof role==='string'&&role.toLowerCase()==='host';
@@ -387,29 +399,63 @@ async function startPilot(epoch,hostId){
  if(epoch===chatEpoch&&running){
    rtmsStartTime=Date.now();
    rtmsTimer=setTimeout(()=>{clearChat();write('chatState','Two-minute pilot complete');},120000);
-   write('chatNote','Pilot start requested. Test with 3 identical public posts within 10 seconds. Stops after two minutes or when stopped here.');
+   write('chatNote','Pilot start requested. Test with '+chatLimit(el('mode').value)+' identical public posts within 5 seconds. Stops after two minutes or when stopped here.');
  }
 }
 function clearChat(){
  const priorSession=chatSession,requested=chatSessionRequested;chatSession=null;chatSessionRequested=false;if(priorSession&&requested)void closeRoomSession(priorSession);
+ for(const item of chatPending.values())if(freshAlert(item))item.containmentStatus='Public chat pilot stopped before sender identity could be verified.';
  privatePilotConnected=false;autoRename.checked=false;autoRename.disabled=true;autoSpam.disabled=false;saveEvidence.disabled=false;chatEvidenceEnabled=false;autoAttempted.clear();chatAttempted.clear();
  el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
- el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();
+ el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();chatPending.clear();write('chatDiag','Identity diagnostics will appear after connecting.');
  write('chatState','Off');write('chatToggle',rtmsOwned?'Stop public chat pilot':'Start public chat pilot');
- write('chatNote','Private pilot: 3 identical public posts within 10 seconds. No message deletion. End the test meeting if stop is not confirmed.');
+ write('chatNote','Private pilot: repeated public posts within 5 seconds. No message deletion. End the test meeting if stop is not confirmed.');
  if(rtmsOwned)void stopPilot();
 }
 function chatReport(a,practice=false){
  const tag=practice?'Practice':'ChatGuard';
- const message=tag+' / '+a.label+' / 3 identical posts in '+a.span+' ms';
- const extra={alertAt:a.at};
+ const repetitions=[2,3,4].includes(a.repetitions)?a.repetitions:3;
+ const message=tag+' / '+a.label+' / '+repetitions+' identical posts in '+a.span+' ms';
+ const extra={alertAt:a.at,repetitions};
  if(!practice&&participantUuid(a.targetUUID))extra.targetUUID=a.targetUUID.toLowerCase();
- if(!practice&&chatEvidenceEnabled&&a.evidence&&typeof a.evidence.text==='string'&&a.evidence.text.length<=2048&&a.evidence.repetitions===3)extra.evidence={text:a.evidence.text,truncated:a.evidence.truncated===true,repetitions:3};
+ if(!practice&&chatEvidenceEnabled&&a.evidence&&typeof a.evidence.text==='string'&&a.evidence.text.length<=2048&&a.evidence.repetitions===repetitions)extra.evidence={text:a.evidence.text,truncated:a.evidence.truncated===true,repetitions};
  const item=queue.addChat(message,new Date(a.at).toLocaleTimeString(),practice?null:chatEpoch,extra);
  renderQueue();
  write('chatNote',message+'. Review in Zoom before acting.');
  return item;
 }
+function showChatDiagnostics(d){
+ if(!d||!Number.isSafeInteger(d.protocol)){write('chatDiag','Receiver identity diagnostics unavailable.');return;}
+ const version=d.reportedProtocol?'reported V'+d.reportedProtocol:'not reported';
+ write('chatDiag','RTMS V'+d.protocol+' ('+version+') · identity events '+(d.identityEvents||0)+' · chat identity events '+(d.chatIdentityEvents||0)+' · UUID mappings '+(d.mappings||0)+' · rejected '+(d.rejected||0)+' · conflicts '+(d.conflicts||0));
+}
+function numericRosterDiagnostic(rows,senderId){
+ if(!Number.isSafeInteger(senderId)||senderId<=0)return 'No temporary sender ID for comparison.';
+ const matches=rows.filter(p=>(typeof p?.participantId==='string'||typeof p?.participantId==='number')&&String(p.participantId)===String(senderId));
+ if(matches.length!==1)return 'Temporary ID comparison: '+(matches.length?'ambiguous':'no match')+'.';
+ const p=matches[0],kind=/^(attendee|participant)$/i.test(p.role||'')?'ordinary attendee':'non-attendee';
+ return 'Temporary ID comparison: one '+kind+' match (diagnostic only).';
+}
+function updateChatMapping(item,a){
+ if(!freshAlert(item)||!spamActive())return false;
+ if(item.repetitions!==chatLimit(el('mode').value)||a.span>5000){item.containmentStatus='Automatic containment skipped: sensitivity changed or an older rule produced this alert. Review manually.';renderQueue();return false;}
+ if(Date.now()-item.alertAt>15000||!Number.isSafeInteger(item.alertAt)||item.alertAt>Date.now()+2000){
+  item.containmentStatus='Automatic containment skipped: alert identity resolution timed out. Select the sender manually.';renderQueue();return false;
+ }
+ if(a.mapping==='verified'&&participantUuid(a.targetUUID)){
+  item.targetUUID=a.targetUUID.toLowerCase();void automaticChat(item);return false;
+ }
+ // No auto action for a temporary numeric ID even if an exact SDK match exists.
+ const hint=numericRosterDiagnostic(containmentRoster,a.senderId);
+ const reason={v1:'Zoom returned RTMS V1, which has no verified sender UUID.',expired:'Identity resolution expired.',conflict:'Zoom reported conflicting or departed sender identity.',interrupted:'Chat stream coverage was interrupted.',unavailable:'Verified sender identity unavailable.'}[a.mapping];
+ const message=a.mapping==='pending'?'Waiting briefly for Zoom to provide the sender UUID. '+hint:'Automatic containment unavailable: '+(reason||'sender identity not verified.')+' '+hint+' Select the sender manually.';
+ if(item.containmentStatus!==message){item.containmentStatus=message;renderQueue();}
+ return a.mapping==='pending';
+}
+autoSpam.onchange=()=>{if(!autoSpam.checked){
+ for(const item of chatPending.values())if(freshAlert(item)){item.containmentStatus='Automatic containment disabled; review manually.'}
+ chatPending.clear();renderQueue();
+}};
 function feedTone(tone){el('chatState').closest?.('#chat')?.setAttribute('data-feed',tone)}
 async function checkChat(epoch){
  let failure='Unable to verify Zoom host role';
@@ -426,7 +472,7 @@ async function checkChat(epoch){
   const session=chatSession, action=rtmsAttempted?'status':'arm';
   if(!session)throw Error();
   chatSessionRequested=true;
-  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-action':action,'x-chatguard-session':session,'x-chatguard-evidence':chatEvidenceEnabled?'1':'0'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-action':action,'x-chatguard-session':session,'x-chatguard-evidence':chatEvidenceEnabled?'1':'0','x-chatguard-mode':el('mode').value},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
   if(epoch!==chatEpoch){if(action==='arm'&&r.ok)void closeRoomSession(session);return;}
   if(!r.ok){
    clearChat();feedTone('error');write('chatState',({409:'Another session is active in this meeting',410:'Room authorization ended',429:'Room session limit reached',503:'Receiver not configured',401:'Zoom context unavailable',403:'Host or session not authorized'})[r.status]||'Receiver offline');return;
@@ -456,11 +502,21 @@ async function checkChat(epoch){
   if(!privatePilotConnected)autoRename.checked=false;
   feedTone(privatePilotConnected?'live':'waiting');
   write('chatState',data.full?'Partial coverage':data.state+' / '+data.count+' posts');
-  const current=new Set(chatSeen);
+  showChatDiagnostics(data.diagnostics);
+  const current=new Set(chatSeen), present=new Set();
   for(const a of data.alerts.slice().reverse()){
-   const id=typeof a.id==='string'?a.id:a.at+'-'+a.label;current.add(id);
-   if(!chatSeen.has(id)){const item=chatReport(a);if(spamActive())void automaticChat(item);}
-
+   const id=typeof a.id==='string'?a.id:a.at+'-'+a.label;current.add(id);present.add(id);
+   if(!chatSeen.has(id)){
+    const item=chatReport(a);
+    if(spamActive()&&updateChatMapping(item,a))chatPending.set(id,item);
+   }else if(chatPending.has(id)){
+    const item=chatPending.get(id);
+    if(!spamActive()||!freshAlert(item)||!updateChatMapping(item,a))chatPending.delete(id);
+   }
+  }
+  for(const [id,item] of chatPending)if(!present.has(id)||!spamActive()||!freshAlert(item)){
+   if(freshAlert(item)){item.containmentStatus='Automatic containment not attempted: alert or coverage no longer current.';renderQueue()}
+   chatPending.delete(id);
   }
   chatSeen=current;
   chatTimer=setTimeout(()=>checkChat(epoch),1500);
@@ -476,8 +532,8 @@ el('chatToggle').onclick=()=>{
 el('chatTest').onclick=()=>{
  if(!running||chatEnabled||rtmsOwned)return;
  const t=Date.now();
- const d=detector(x=>x,a=>chatReport(a,true));
- for(let i=0;i<3;i++)d.accept({msg_type:18,content:{timestamp:t-900+450*i,operation_type:1,chat_session:{type:1},sender:{user_id:1},message_id:'test'+i,data:'practice'}},t);
+ const d=detector(x=>x,a=>chatReport(a,true),el('mode').value);
+ for(let i=0;i<chatLimit(el('mode').value);i++)d.accept({msg_type:18,content:{timestamp:t-(chatLimit(el('mode').value)-1)*450+450*i,operation_type:1,chat_session:{type:1},sender:{user_id:1},message_id:'test'+i,data:'practice'}},t);
  feedTone('practice');write('chatState','Practice only / feed off');
 };
 

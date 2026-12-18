@@ -1,8 +1,14 @@
 'use strict';
 // One instance per stream. Store derived keys only.
-function detector(key,report) {
+const thresholds={high:2,normal:3,low:4};
+const windowMs=5000;
+function detector(key,report,mode='normal') {
  const seen=new Map(),groups=new Map(),aliases=new Map();
- let serial=0;
+ let serial=0, threshold=thresholds[mode]||3, since=-Infinity;
+ function setMode(next,now=Date.now()){
+  if(!Object.hasOwn(thresholds,next)||next===mode)return;
+  mode=next;threshold=thresholds[next];groups.clear();since=now;
+ }
  function purge(now){
   for(const [id,t] of seen)if(now-t>60000)seen.delete(id);
   for(const [id,g] of groups)if(now-g.last>15000)groups.delete(id);
@@ -19,23 +25,26 @@ function detector(key,report) {
   if(seen.has(mid))return 'retry';
   if(seen.size>=5000)return 'capacity';
   seen.set(mid,now);
+  if(t<since)return 'accepted'; // Do not combine posts across a settings change.
   const who=key('sender'+user), fingerprint=key(user+'|'+c.data);
   const g=groups.get(fingerprint)||{times:[],until:-1};
   g.last=now;groups.set(fingerprint,g);
   g.times=g.times.filter(x=>x>=now-15000);
   g.times.push(t);g.times.sort((a,b)=>a-b);
   const i=g.times.indexOf(t);
-  for(let j=Math.max(0,i-2);j<=Math.min(i,g.times.length-3);j++){
-   const end=g.times[j+2],span=end-g.times[j];
-   if(span>10000 /* private pilot window */||end<=g.until)continue;
-   g.until=end+10000;
+  for(let j=Math.max(0,i-threshold+1);j<=Math.min(i,g.times.length-threshold);j++){
+   const end=g.times[j+threshold-1],span=end-g.times[j];
+   if(span>windowMs||end<=g.until)continue;
+   g.until=end+windowMs;
    const a=aliases.get(who)||{label:'Guest '+(++serial)};
    a.last=now;aliases.set(who,a);
-   report({label:a.label,at:end,span,delay:Math.max(0,now-end)});
+   // Sender id and text are passed transiently to the caller only on a confirmed match.
+   report({label:a.label,at:end,span,repetitions:threshold,delay:Math.max(0,now-end)}, {user, text:c.data});
    return 'alert';
   }
   return 'accepted';
  }
- return {accept,purge};
+ return {accept,purge,setMode};
 }
+
 if(typeof module!=='undefined')module.exports=detector;
