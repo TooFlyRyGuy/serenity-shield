@@ -3,7 +3,11 @@ import detector from './detector.mjs';
 const mac=(key,text)=>createHmac('sha256',key).update(text).digest('hex');
 const same=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const reply=status=>new Response(null,{status});
-const roomId=uuid=>Buffer.from(uuid).toString('base64url');
+const validId=v=>typeof v==='string'&&v.length>0&&v.length<=256&&!/[\x00-\x20\x7f]/.test(v);
+const validSession=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
+const roomId=(key,uuid)=>mac(key,'room:'+uuid);
+const ownerId=(key,uid)=>mac(key,'owner:'+uid);
+const IDLE_MS=25000, ABSOLUTE_MS=120000, REPLAY_MS=610000;
 function endpoint(list){
  for(const item of String(list).split(',')){
   if(!item.trim().startsWith('wss://'))continue;
@@ -14,13 +18,17 @@ function endpoint(list){
 }
 export default {async fetch(req,env){
  const path=new URL(req.url).pathname;
- if(!env.HOST_KEY||env.HOST_KEY.length<32||!env.ZOOM_SECRET_TOKEN||!env.ZOOM_CLIENT_ID||!env.ZOOM_CLIENT_SECRET||!env.MEETING_UUID)return reply(503);
- const name=roomId(env.MEETING_UUID);
- const room=()=>env.ROOMS.get(env.ROOMS.idFromName(name));
- if(path==='/status'&&req.method==='GET'){
-  if(!same(req.headers.get('authorization'),'Bearer '+env.HOST_KEY))return reply(401);
-  if(!same(req.headers.get('x-room'),name))return reply(409);
-  return room().fetch('https://internal/status');
+ if(!env.HOST_KEY||env.HOST_KEY.length<32||!env.ZOOM_SECRET_TOKEN||!env.ZOOM_CLIENT_ID||!env.ZOOM_CLIENT_SECRET||!env.ROOMS)return reply(503);
+ const key=env.HOST_KEY;
+ const room=uuid=>env.ROOMS.get(env.ROOMS.idFromName(roomId(key,uuid)));
+ // Old status route deliberately fails closed; no room linking configuration needed.
+ if(path==='/status')return reply(same(req.headers.get('authorization'),'Bearer '+key)?410:401);
+ if(path==='/session'&&req.method==='POST'){
+  if(!same(req.headers.get('authorization'),'Bearer '+key))return reply(401);
+  if(Number(req.headers.get('content-length'))>4096)return reply(413);
+  let s;try{const raw=await req.text();if(raw.length>4096)return reply(413);s=JSON.parse(raw)}catch{return reply(400)}
+  if(!validId(s?.room)||!validId(s.user)||!validSession(s.session)||!['arm','status','stop'].includes(s.action))return reply(400);
+  return room(s.room).fetch('https://internal/session',{method:'POST',body:JSON.stringify({room:s.room,owner:ownerId(key,s.user),session:s.session,action:s.action})});
  }
  if(path!=='/zoom'||req.method!=='POST')return reply(404);
  const ts=req.headers.get('x-zm-request-timestamp');
@@ -33,39 +41,82 @@ export default {async fetch(req,env){
  if(!same(req.headers.get('x-zm-signature'),'v0='+mac(env.ZOOM_SECRET_TOKEN,'v0:'+ts+':'+raw)))return reply(401);
  let e;try{e=JSON.parse(raw)}catch{return reply(400)}
  const p=e?.payload;
- if(!['meeting.rtms_started','meeting.rtms_stopped'].includes(e?.event)||p?.meeting_uuid!==env.MEETING_UUID)return reply(204);
- if(typeof p.rtms_stream_id!=='string'||!p.rtms_stream_id||p.rtms_stream_id.length>256)return reply(400);
- return room().fetch('https://internal/event',{method:'POST',body:raw});
+ if(!['meeting.rtms_started','meeting.rtms_stopped'].includes(e?.event))return reply(204);
+ if(!validId(p?.meeting_uuid)||!validId(p.rtms_stream_id))return reply(400);
+ // Webhook role and initiator must be present in a start event; never infer them.
+ if(e.event==='meeting.rtms_started'&&(!validId(p.operator_id)||p.is_original_host!==true||!Number.isSafeInteger(e.event_ts)))return reply(204);
+ const event={event:e.event,event_ts:e.event_ts,room:p.meeting_uuid,id:p.rtms_stream_id,owner:e.event==='meeting.rtms_started'?ownerId(key,p.operator_id):null,urls:p.server_urls};
+ return room(p.meeting_uuid).fetch('https://internal/event',{method:'POST',body:JSON.stringify(event)});
 }};
 export class Room {
- constructor(ctx,env){this.env=env;this.used=new Map();this.stop('Waiting for test meeting')}
+ constructor(ctx,env){this.env=env;this.used=new Map();this.retired=new Map();this.lease=null;this.stop('Waiting for authorization')}
  stop(state){
   const old=this.active;this.active=null;this.state=state;this.count=0;this.alerts=[];this.full=false;
   if(old){clearTimeout(old.timer);clearInterval(old.watch);for(const ws of old.sockets)try{ws.close()}catch{}}
  }
+ closeLease(state){
+  const lease=this.lease;this.lease=null;clearTimeout(this.expiryTimer);
+  if(lease)this.retire(lease.session);
+  this.stop(state);
+ }
+ retire(session){this.retired.set(session,Date.now()+REPLAY_MS);if(this.retired.size>200)this.retired.delete(this.retired.keys().next().value)}
+ isLive(){
+  if(this.lease&&Date.now()>=Math.min(this.lease.deadline,this.lease.absolute))this.closeLease('Authorization expired / cleared');
+  return !!this.lease;
+ }
+ prune(){const now=Date.now();for(const map of [this.used,this.retired])for(const [k,t] of map)if(t<=now)map.delete(k)}
+ // Check before every request and media packet; an absent or expired lease is never useful.
+ scheduleExpiry(){clearTimeout(this.expiryTimer);if(this.lease)this.expiryTimer=setTimeout(()=>{if(this.isLive())this.scheduleExpiry()},Math.max(1,Math.min(this.lease.deadline,this.lease.absolute)-Date.now()))}
+ status(){return Response.json({state:this.state,count:this.count,alerts:this.alerts,full:this.full},{headers:{'Cache-Control':'no-store'}})}
  async fetch(req){
-  if(req.method==='GET')return Response.json({state:this.state,count:this.count,alerts:this.alerts,full:this.full},{headers:{'Cache-Control':'no-store'}});
-  const {event,payload:p}=await req.json(),id=p.rtms_stream_id;
-  for(const [key,t] of this.used)if(t<Date.now())this.used.delete(key);
+  const path=new URL(req.url).pathname;
+  if(req.method!=='POST'||!['/session','/event'].includes(path))return reply(404);
+  let data;try{data=await req.json()}catch{return reply(400)}
+  this.isLive();this.prune();
+  if(path==='/session'){
+   const {action,owner,session,room}=data;
+   if(!validId(room)||!validSession(session)||typeof owner!=='string'||! /^[a-f0-9]{64}$/.test(owner))return reply(400);
+   const current=this.lease;
+   const matches=current&&same(current.owner,owner)&&same(current.session,session)&&same(current.room,room);
+   if(action==='arm'){
+    if(matches)return this.status(); // Retries cannot renew or reset the absolute limit.
+    if(current)return reply(409);
+    if(this.retired.has(session))return reply(410);
+    const now=Date.now();this.lease={owner,session,room,armedAt:now,deadline:now+IDLE_MS,absolute:now+ABSOLUTE_MS};
+    this.stop('Room authorized / waiting for stream');this.scheduleExpiry();return this.status();
+   }
+   if(action==='stop'&&!current){this.retire(session);return reply(410)} // cancel even if stop arrives before arm
+   if(!matches)return reply(current?403:410);
+   if(action==='stop'){this.closeLease('Stopped / cleared');return this.status()}
+   if(action==='status'){current.deadline=Math.min(Date.now()+IDLE_MS,current.absolute);this.scheduleExpiry();return this.status()}
+   return reply(400);
+  }
+  const {event,event_ts,room,id,owner,urls}=data;
+  if(!validId(id)||!validId(room))return reply(400);
+  if(!this.lease||!same(room,this.lease.room))return reply(204);
   if(event==='meeting.rtms_stopped'){
-   this.used.set(id,Date.now()+610000);
-   if(this.active?.id===id)this.stop('Stopped / cleared');
+   // A stop notification is independently signed and stream-specific; stale stops cannot clear replacements.
+   if(this.active?.id===id)this.closeLease('Stopped / cleared');
+   if(this.used.size<1024)this.used.set(id,Date.now()+REPLAY_MS);
    return reply(204);
   }
+  if(event!=='meeting.rtms_started'||!same(owner,this.lease.owner))return reply(204);
+  if(!Number.isSafeInteger(event_ts)||event_ts<this.lease.armedAt||event_ts>Date.now()+10000)return reply(204);
   if(this.used.has(id)||this.active?.id===id)return reply(204);
   if(this.active)return reply(409);
-  let url;try{url=endpoint(p.server_urls)}catch{return reply(400)}
-  this.used.set(id,Date.now()+610000);
-  const ctx=this.active={id,url,sockets:[],tries:0,generation:0};
+  if(this.used.size>=1024)return reply(429);
+  let url;try{url=endpoint(urls)}catch{return reply(400)}
+  this.used.set(id,Date.now()+REPLAY_MS);
+  const ctx=this.active={id,url,room,sockets:[],tries:0,generation:0};
   const salt=randomBytes(32);
   ctx.scan=detector(v=>mac(salt,v),a=>{this.alerts=[a,...this.alerts].slice(0,8)});
   this.connect(ctx);return reply(204);
  }
  connect(ctx){
-  if(ctx!==this.active)return;
+  if(!this.isLive()||ctx!==this.active)return;
   this.state=ctx.tries?'Reconnecting':'Connecting';
   const gen=++ctx.generation;
-  const current=()=>this.active===ctx&&ctx.generation===gen;
+  const current=()=>this.isLive()&&this.active===ctx&&ctx.generation===gen;
   const fail=()=>{
    if(!current())return;
    ctx.generation++;clearInterval(ctx.watch);
@@ -75,7 +126,7 @@ export class Room {
    this.state='Reconnecting';this.full=true;
    ctx.timer=setTimeout(()=>this.connect(ctx),1000*2**ctx.tries);
   };
-  const {ZOOM_CLIENT_ID:id,ZOOM_CLIENT_SECRET:secret,MEETING_UUID:uuid}=this.env;
+  const {ZOOM_CLIENT_ID:id,ZOOM_CLIENT_SECRET:secret}=this.env,uuid=ctx.room;
   const auth={meeting_uuid:uuid,rtms_stream_id:ctx.id,protocol_version:1,signature:mac(secret,[id,uuid,ctx.id].join(','))};
   const send=(ws,m)=>ws.send(JSON.stringify(m));
   const open=(url,signal)=>{
@@ -102,7 +153,7 @@ export class Room {
     }catch{fail()}
    });
   };
-  ctx.watch=setInterval(()=>{ctx.scan.purge(Date.now());if(ctx.sockets.some(ws=>Date.now()-ws.last>35000))fail()},5000);
+  ctx.watch=setInterval(()=>{if(!current())return;ctx.scan.purge(Date.now());if(ctx.sockets.some(ws=>Date.now()-ws.last>35000))fail()},5000);
   try{open(ctx.url)}catch{fail()}
  }
 }
