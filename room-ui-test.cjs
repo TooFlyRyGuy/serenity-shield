@@ -47,7 +47,7 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  return {el,calls,sdkCalls,deferred,audioCalls,resize,advance(ms){clockOffset+=ms},runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAlerts(v){alerts=v},setMoveError(v){moveError=v},setConfirmMove(v){confirmMove=v},setName(id,name){names.set(id,name)},setExtraRows(v){extraRows=v},hasTimer(ms){return [...timers.values()].some(t=>t.ms===ms)},resolveMove(id){const pending=pendingMoves.get(id);assert(pending,'no pending move '+id);pendingMoves.delete(id);pending.resolve()},rejectMove(id,code){const pending=pendingMoves.get(id);assert(pending);pendingMoves.delete(id);pending.reject({code})}};
 }
 (async()=>{
- const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 20');
+ const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 21');
  assert.equal(host.el('saveEvidence').checked,true);
  assert.equal(host.el('autoRename').checked,true);
  assert.equal(host.el('autoRename').disabled,false,'allow opt-out before pilot starts');
@@ -99,6 +99,41 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  rejected.setMoveError(null);choose(rejected).onclick();await flush();assert.equal(rejected.sdkCalls.filter(x=>x.startsWith('move:')).length,2);assert.match(rejected.el('logExport').value,/Contained/);assert.deepEqual(history(rejected).map(r=>r.outcome),['failed','confirmed']);assert.equal(history(rejected)[1].method,'Manual');
  const notConfirmed=await runAlert({confirmMove:false});assert.match(notConfirmed.el('logExport').value,/membership not yet confirmed/);assert(!notConfirmed.el('logExport').value.includes('Contained:'));assert.equal(notConfirmed.el('containedCount').textContent,0);assert.equal(history(notConfirmed)[0].outcome,'unverified');
  const partial=await runAlert({full:true});assert.deepEqual(partial.sdkCalls,['start']);assert.equal(partial.el('level').textContent,'Caution');assert.match(partial.el('logExport').value,/coverage is incomplete/);
+ // Coordinated detection is observational only; individual automation remains opt-in.
+ const third='00000000-0000-4000-8000-000000000003';
+ const attendee=(id,name)=>({role:'attendee',screenName:name,participantUUID:id});
+ const alert2={...alert,id:'2'.repeat(32),targetUUID:other,label:'Guest 2'};
+ const alert3={...alert,id:'3'.repeat(32),targetUUID:third,label:'Guest 3'};
+ const roomRows=[attendee(other,'Second'),attendee(third,'Third')];
+ const coord=await runAlert({alerts:[alert2,alert],extraRows:roomRows,enabled:false});
+ assert.equal(coord.el('coordinationEnabled').checked,true);
+ assert.equal(coord.el('level').textContent,'Warning');assert.equal(coord.el('level').dataset.tier,'2');
+ assert.match(coord.el('alert').textContent,/Possible coordinated disruption/);assert.deepEqual(coord.sdkCalls,['start']);
+ const incidents=h=>JSON.parse(h.el('logExport').value).incidents.filter(i=>i.message.startsWith('Possible coordinated disruption'));
+ assert.equal(incidents(coord).length,1);assert.equal(incidents(coord)[0].tier,2);
+ await coord.runTick(1500);await flush();assert.equal(incidents(coord).length,1);
+ coord.el('soundEnabled').checked=true;coord.el('soundEnabled').onchange();await flush();
+ coord.setAlerts([alert3,alert2,alert]);await coord.runTick(1500);await flush();
+ assert.equal(coord.el('level').textContent,'Critical');assert.equal(incidents(coord).at(-1).tier,3);assert.equal(incidents(coord).length,2);
+ assert(coord.audioCalls.filter(x=>x==='note').length>=3,'critical gets the distinctive three-note chime even after another new alert');
+ assert(!coord.el('logExport').value.includes(third));assert.deepEqual(coord.sdkCalls,['start']);
+ coord.el('clearAll').onclick();assert.equal(coord.el('level').textContent,'Normal');await coord.runTick(1500);await flush();assert.equal(coord.el('level').textContent,'Normal');assert.equal(incidents(coord).length,2);
+ const same=await runAlert({alerts:[{...alert,id:'4'.repeat(32)},alert],enabled:false});assert.equal(same.el('level').textContent,'Caution');assert.equal(incidents(same).length,0);
+ const unsafe=await runAlert({alerts:[alert2,alert3,alert],extraRows:[{...roomRows[0],role:'cohost'},{...roomRows[1],participantUUID:'unverified'}],enabled:false});assert.equal(incidents(unsafe).length,0);
+ const incomplete=await runAlert({alerts:[alert2,alert],extraRows:roomRows,enabled:false,full:true});assert.equal(incidents(incomplete).length,0);
+ const mixed=await runAlert({alerts:[alert],extraRows:roomRows,enabled:false});mixed.el('autoRename').checked=false;mixed.el('autoRename').onchange();
+ for(let i=0;i<3;i++){mixed.advance(3000);mixed.setName(other,'Other '+i);await mixed.runTick(3000);await flush()}
+ assert.equal(mixed.el('level').textContent,'Warning');assert.match(incidents(mixed)[0].message,/public chat spam.*repeated name changes/);assert.deepEqual(mixed.sdkCalls,['start']);
+ const rosterOnly=harness({extraRows:roomRows});await flush();rosterOnly.el('action').onclick();await flush();
+ for(let i=0;i<3;i++){rosterOnly.advance(3000);rosterOnly.setName(target,'A '+i);rosterOnly.setName(other,'B '+i);rosterOnly.setName(third,'C '+i);await rosterOnly.runTick(3000);await flush()}
+ assert.equal(rosterOnly.el('level').textContent,'Critical');assert.equal(incidents(rosterOnly).length,1);assert.match(incidents(rosterOnly)[0].message,/3 distinct verified attendees/);assert.deepEqual(rosterOnly.sdkCalls,[]);
+ const normalJoins=harness();await flush();normalJoins.el('action').onclick();await flush();normalJoins.setExtraRows(Array.from({length:6},(_,i)=>attendee('00000000-0000-4000-8000-00000000001'+i,'Arrival '+i)));await normalJoins.runTick(3000);await flush();assert.equal(incidents(normalJoins).length,0);
+ const late=await runAlert({alerts:[alert,{...alert2,mapping:'pending',targetUUID:undefined}],extraRows:roomRows,enabled:false});assert.equal(incidents(late).length,0);
+ late.setAlerts([alert,alert2]);await late.runTick(1500);await flush();assert.equal(incidents(late).length,1);
+ const opted=await runAlert({alerts:[alert],extraRows:roomRows,enabled:false});opted.el('coordinationEnabled').checked=false;opted.el('coordinationEnabled').onchange();
+ opted.advance(100);opted.setAlerts([alert,{...alert2,at:Date.now()+100}]);await opted.runTick(1500);await flush();assert.equal(incidents(opted).length,0);
+ opted.el('coordinationEnabled').checked=true;opted.el('coordinationEnabled').onchange();await opted.runTick(1500);await flush();assert.equal(incidents(opted).length,0);
+ console.log('PASS coordination UI: Warning/Critical, identity checks, late mapping, cross-detector correlation, no extra containment, log, clear/no replay, audio, opt-out');
  // Multiple offenders: one unresolved native confirmation blocks all later
  // move invocations; there is no generic eight-second timeout for that call.
  const second={...alert,id:'b'.repeat(32),label:'Guest 2',targetUUID:other};
@@ -106,7 +141,7 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  const extraRows=[{role:'attendee',screenName:'Second attendee',participantUUID:other}];
  const batch=await runAlert({alerts:[duplicateChat,second,alert],extraRows,delayMoves:true});
  assert.deepEqual(batch.sdkCalls,['start','move:'+target]);
- assert.match(batch.el('containmentProgress').textContent,/Awaiting Zoom confirmation.*1 queued/);assert.equal(batch.el('containedCount').textContent,0);assert.equal(batch.el('alertCount').textContent,3);assert.deepEqual(history(batch).map(r=>r.outcome),['awaiting','queued']);
+ assert.match(batch.el('containmentProgress').textContent,/Awaiting Zoom confirmation.*1 queued/);assert.equal(batch.el('containedCount').textContent,0);assert.equal(batch.el('alertCount').textContent,4);assert.deepEqual(history(batch).map(r=>r.outcome),['awaiting','queued']);
  assert(!batch.hasTimer(8000),'native move must not have a generic timeout');
  assert.match(batch.el('logExport').value,/Same participant: Awaiting Zoom confirmation/);
  await batch.runTick(1500);await flush();assert.deepEqual(batch.sdkCalls,['start','move:'+target]);
@@ -219,5 +254,5 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  console.log('PASS manual selection retained through identity expiry and pilot stop; SDK error code and actual confirmation tested.');
  console.log('PASS chat Caution survives roster polling and clears after review; blocked automation visibly explained.');
  console.log('PASS late mapping with no duplicate alert, cleared/disabled/expired/V1 refusal; automatic spam containment, renamed unique UUID, host/cohost/unknown rejection, partial coverage refusal, preference, evidence opt-in, archive and log across stop, replay refusal');
- console.log('PASS Development 20 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
+ console.log('PASS Development 21 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
 })().catch(e=>{console.error(e);process.exitCode=1});

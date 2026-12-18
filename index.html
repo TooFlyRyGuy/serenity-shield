@@ -10,7 +10,7 @@
 </head>
 <body>
 <main>
-  <header class="brand"><div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div><small data-build>DEVELOPMENT / 20</small></header>
+  <header class="brand"><div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div><small data-build>DEVELOPMENT / 21</small></header>
   <section id="control">
     <div class="monitor">
       <div class="monitorCopy"><h1 id="state" role="status">Checking Zoom…</h1><p id="note">Waiting for a meeting.</p></div>
@@ -75,6 +75,7 @@
         <div class="soundControl"><p id="soundStatus" role="status">Off</p><button id="soundTest" type="button">Test sound</button></div>
         <p>A short chime on this device for new live alerts. Use headphones to keep it discreet; speakers may be picked up by your microphone.</p>
         <label for="mode">Alert sensitivity</label><select id="mode"><option value="normal">Standard</option><option value="high">High</option><option value="low">Low</option></select><p id="rules"></p>
+        <label class="setting"><input type="checkbox" id="coordinationEnabled" checked> Detect possible coordinated disruption</label><p>Warning for two distinct verified attendees, Critical for three or more, with qualifying spam, repeated renames or reentry in 30 seconds. Alerts only; no automatic room-wide lockdown.</p>
         <label class="setting"><input type="checkbox" id="autoSpam" checked> Automatically contain repeated public chat spam</label><p>Moves a uniquely verified attendee to the waiting room. Never targets hosts or co-hosts. Private beta; messages are not deleted.</p><p id="chatRule">3 identical public posts in 5 seconds.</p>
         <label class="setting"><input type="checkbox" id="autoRename" checked> Automatically contain repeated renames</label><p>Applies when the verified private chat pilot is connected. Zoom confirmation is still required.</p>
         <label class="setting"><input type="checkbox" id="saveEvidence" checked> Save flagged public chat in the incident log</label><p>On by default. Notify participants and obtain appropriate consent before starting the pilot. Turn off before starting if you do not want flagged text saved. No private chat or video is captured.</p>

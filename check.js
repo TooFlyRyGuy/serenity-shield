@@ -26,17 +26,18 @@ function tracker(){
    const [burst,rename,returns]=limits[mode]||limits.normal;
    changes=changes.filter(x=>time-x.time<30000);
    for(const [id,t] of departed)if(time-t>=30000)departed.delete(id);
-   let back=0;
+   let back=0,newChanges=[];
    if(prev){
      for(const id of prev.keys())if(!next.has(id)&&id.startsWith('u:'))departed.set(id,time);
      for(const [id,name] of next){
        if(!prev.has(id)){
          const returned=departed.delete(id);
-         changes.push({id,time,kind:returned?'return':'join'});
+         newChanges.push({id,time,kind:returned?'return':'join'});
          if(returned)back++;
-       }else if(name&&prev.get(id)&&prev.get(id)!==name)changes.push({id,time,kind:'rename'});
+       }else if(name&&prev.get(id)&&prev.get(id)!==name)newChanges.push({id,time,kind:'rename'});
      }
    }
+   changes.push(...newChanges);
    const byId=new Map();
    let arrivals=0,renames=0;
    for(const {id,kind} of changes){
@@ -45,7 +46,7 @@ function tracker(){
      if(kind==='rename')renames++;else arrivals++;
    }
    for(const id of labels.keys())if(!byId.has(id))labels.delete(id);
-   const flags=[],people=[];
+   const flags=[],people=[],disruptions=[];
    if(arrivals>=burst)flags.push('Rapid arrivals ('+arrivals+')');
    if(renames>=rename)flags.push('Frequent name changes ('+renames+')');
    let repeats=false;
@@ -56,9 +57,54 @@ function tracker(){
      people.push({id,label:'Guest '+labels.get(id),renameCount:n.rename,reason:[n.rename&&n.rename+' renames',n.return&&n.return+' returns'].filter(Boolean).join(', '),risk:n.rename>=rename&&n.return>=returns?'Warning':'Caution'});
    }
    if(repeats)flags.push('Rapid reentry');
+   // Only a newly observed qualifying individual event can enter correlation.
+   // Aggregate joins and aggregate renames alone are not evidence of coordination.
+   for(const {id,kind,time:at} of newChanges){
+     if(!id.startsWith('u:')||!next.has(id))continue;
+     const n=byId.get(id);
+     if((kind==='rename'&&n.rename>=rename)||(kind==='return'&&n.return>=returns))disruptions.push({uuid:id.slice(2),kind,at});
+   }
    const tier=Math.max(flags.length,people.length?1:0);
-   return {tier,people,flags,back};
+   return {tier,people,flags,back,disruptions};
  };
+}
+
+// Local, bounded correlation of qualifying signals, not a determination of intent.
+// The caller must validate each attendee against current Zoom roles and UUIDs.
+const coordinationKinds={chat:'public chat spam',rename:'repeated name changes',return:'repeated reentry'};
+function coordinationTracker(){
+ const observations=new Map(),seenChats=new Map();
+ let peak=0,since=-Infinity;
+ const fresh=(at,now)=>Number.isSafeInteger(at)&&at>since&&at>now-30000&&at<=now+2000;
+ function prune(now){
+   for(const [k,v] of observations)if(!fresh(v.at,now))observations.delete(k);
+   for(const [k,v] of seenChats)if(!fresh(v,now))seenChats.delete(k);
+   if(new Set([...observations.values()].map(v=>v.uuid)).size<2)peak=0;
+ }
+ function add({uuid,kind,at,id},now){
+   prune(now);
+   if(!participantUuid(uuid)||!Object.hasOwn(coordinationKinds,kind)||!fresh(at,now))return;
+   if(kind==='chat'){
+     if(typeof id!=='string'||!id||id.length>256||seenChats.has(id)||seenChats.size>=1000)return;
+     seenChats.set(id,at);
+   }
+   const key=uuid.toLowerCase()+'|'+kind,old=observations.get(key);
+   if(!old&&observations.size>=1500)return;
+   if(!old||at>old.at)observations.set(key,{uuid:uuid.toLowerCase(),kind,at});
+ }
+ function evaluate(now){
+   prune(now);
+   const values=[...observations.values()], count=new Set(values.map(v=>v.uuid)).size;
+   const tier=count>=3?3:count>=2?2:0;
+   if(!tier){peak=0;return null;}
+   if(tier<=peak)return null;
+   peak=tier;
+   const kinds=[...new Set(values.map(v=>v.kind))].map(k=>coordinationKinds[k]);
+   return {tier,count,kinds};
+ }
+ function clear(now=-Infinity){observations.clear();seenChats.clear();peak=0;since=now;}
+ function dropChat(){for(const [k,v] of observations)if(v.kind==='chat')observations.delete(k);}
+ return {add,evaluate,clear,dropChat};
 }
 
 function reviewQueue(){
@@ -82,6 +128,7 @@ function reviewQueue(){
   function log(){return history.map(({seq,created,stamp,tier,message,done,reviewedAt,containmentStatus,evidence,automatic})=>({seq,created,stamp,tier,message,done,reviewedAt,containmentStatus,evidence,automatic:!!automatic}))}
   return {
     addRename(message,stamp,uuid,chatEpoch){return add({stamp,tier:1,message,chatEpoch,automatic:'rename',targets:[{uuid}]})},
+    addCoordination(message,stamp,tier){return add({stamp,tier,message,source:'coordination'})},
     addChat(message,stamp,chatEpoch=null,extra={}){return add({stamp,tier:1,message,chatEpoch,...extra})},
     update,list:()=>items,log,dropped:()=>dropped,archiveAll,resetActive(){archiveAll();active.clear()},clear:()=>{items=items.filter(i=>!i.done)}
   };
@@ -138,12 +185,12 @@ async function emergencyLockdown({sdk,available,active,limit,report}){
  });
  return results;
 }
-if(typeof document==='undefined') module.exports={compare,recent,tracker,allowed,reviewQueue,emergencyLockdown,chatTarget};
+if(typeof document==='undefined') module.exports={compare,recent,tracker,allowed,reviewQueue,emergencyLockdown,chatTarget,coordinationTracker};
 else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('[data-build]').textContent='DEVELOPMENT / 20';
+  document.querySelector('[data-build]').textContent='DEVELOPMENT / 21';
   // Independent vertical stacks: opening an alert/log never delays the next
   // card in the neighboring column. Reparent the same nodes (not copies) at
   // breakpoints, keeping compact focus order and existing disclosure state.
@@ -180,7 +227,7 @@ else {
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
   
-  let scan=tracker(), queue=reviewQueue();
+  let scan=tracker(), queue=reviewQueue(), coordination=coordinationTracker();
   let roomReport={tier:0,flags:[],people:[]};
   const levels=['Normal','Caution','Warning','Critical'];
   let containmentRoster=[], containmentHost='', containmentBusy=false;
@@ -221,10 +268,10 @@ else {
   }
   // Web Audio only; no microphone/media permissions or Zoom audio injection.
   const soundEnabled=el('soundEnabled');
-  let audioContext=null,soundEpoch=0,lastTone=-Infinity;
+  let audioContext=null,soundEpoch=0,lastTone=-Infinity,lastToneTier=0;
   function chime(ctx,tier){
     const t=ctx.currentTime;
-    const notes=tier>=2?[660,880]:[660,784];
+    const notes=tier>=3?[660,880,1046]:tier>=2?[660,880]:[660,784];
     notes.forEach((frequency,i)=>{
       const start=t+i*.13, oscillator=ctx.createOscillator(), gain=ctx.createGain();
       oscillator.type='sine';oscillator.frequency.value=frequency;
@@ -254,9 +301,9 @@ else {
   soundEnabled.onchange=()=>{void configureSound()};
   el('soundTest').onclick=()=>{void configureSound(true)};
   function notifyAlert(tier){
-    if(!running||!soundEnabled.checked||!tier||Date.now()-lastTone<2500)return;
+    if(!running||!soundEnabled.checked||!tier||(Date.now()-lastTone<2500&&tier<=lastToneTier))return;
     if(audioContext?.state!=='running'){write('soundStatus','Sound not ready — select Test sound.');return}
-    try{chime(audioContext,tier);lastTone=Date.now()}catch{write('soundStatus','Sound unavailable; visual alerts remain active.')}
+    try{chime(audioContext,tier);lastTone=Date.now();lastToneTier=tier}catch{write('soundStatus','Sound unavailable; visual alerts remain active.')}
   }
   function resetSound(){
     soundEpoch++;soundEnabled.checked=false;write('soundStatus','Off');
@@ -476,9 +523,9 @@ else {
    }));
    if(el('logExport').hidden===false)el('logExport').value=logText();
   }
-  function logText(){return JSON.stringify({app:'Serenity Shield',build:20,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse(),containmentHistory:containmentHistory.slice().reverse(),containmentHistoryDropped:historyDropped,confirmedMoves},null,2)}
+  function logText(){return JSON.stringify({app:'Serenity Shield',build:21,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse(),containmentHistory:containmentHistory.slice().reverse(),containmentHistoryDropped:historyDropped,confirmedMoves},null,2)}
   el('clearDone').onclick=()=>{queue.clear();renderQueue()};
-  el('clearAll').onclick=()=>{queue.archiveAll();renderQueue();el('review').open=false;};
+  el('clearAll').onclick=()=>{coordination.clear(Date.now());queue.archiveAll();renderQueue();el('review').open=false;};
   el('showLog').onclick=()=>{const t=el('logExport');t.hidden=!t.hidden;if(!t.hidden){t.value=logText();t.focus();t.select?.()}};
   el('downloadLog').onclick=()=>{
    try{const url=URL.createObjectURL(new Blob([logText()],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='serenity-shield-incidents-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);write('logNotice','Download requested. If Zoom blocks downloads, use Copy log.');}
@@ -492,16 +539,32 @@ else {
     write('chatRule',chatLimit(el('mode').value)+' identical public posts in 5 seconds. Changes apply on the next chat check.');
     write('chatTest','Simulate '+chatLimit(el('mode').value)+' repeated posts');
   }
-  el('mode').onchange=()=>{rules();renderQueue()}; rules();
+  const coordinationEnabled=el('coordinationEnabled');
+  coordinationEnabled.checked=true;
+  coordinationEnabled.onchange=()=>{coordination.clear(Date.now());renderQueue()};
+  el('mode').onchange=()=>{coordination.clear(Date.now());rules();renderQueue()}; rules();
+  function recordCoordination(signal,now){
+    if(!coordinationEnabled.checked||!chatTarget(containmentRoster,containmentHost,signal.uuid))return;
+    coordination.add(signal,now);
+  }
+  function evaluateCoordination(now){
+    if(!running||!coordinationEnabled.checked)return 0;
+    const finding=coordination.evaluate(now);
+    if(!finding)return 0;
+    queue.addCoordination('Possible coordinated disruption / '+finding.count+' distinct verified attendees within 30 seconds / '+finding.kinds.join(' + ')+'. Review the individual alerts; consider Zoom’s Suspend Participant Activities if necessary.',new Date(now).toLocaleTimeString(),finding.tier);
+    renderQueue();notifyAlert(finding.tier);return finding.tier;
+  }
   function display(report){
     const {tier:roomTier,flags,people}=report;
     const chatAlerts=queue.list().filter(item=>item.source==='chat'&&!item.done);
-    const tier=Math.max(roomTier,chatAlerts.length?1:0);
+    const coordinated=queue.list().filter(item=>item.source==='coordination'&&!item.done);
+    const tier=Math.min(3,Math.max(roomTier,chatAlerts.length?1:0,...coordinated.map(i=>i.tier)));
     el('level').dataset.tier=String(tier);
     write('level',['Normal','Caution','Warning','Critical'][tier]);
     const rosterNote=flags.length?flags.join(' / ')+' in 30s.':roomTier?'Repeated participant changes within 30s.':'';
     const chatNote=chatAlerts.length?chatAlerts.length+' public chat '+(chatAlerts.length===1?'alert needs':'alerts need')+' review.':'';
-    write('alert',[rosterNote,chatNote].filter(Boolean).join(' ')||'No active signals or unreviewed chat alerts.');
+    const coordinationNote=coordinated.length?'Possible coordinated disruption — review attendees and emergency controls.':'';
+    write('alert',[coordinationNote,rosterNote,chatNote].filter(Boolean).join(' ')||'No active signals or unreviewed chat alerts.');
     write('signals','');
     if(!people.length)return;
     write('signals',people.map(p=>p.label+' - '+p.risk+' / '+p.reason).join(' | '));
@@ -607,6 +670,7 @@ async function startPilot(epoch,hostId){
  }
 }
 function clearChat(){
+ coordination.dropChat();
  const priorSession=chatSession,requested=chatSessionRequested;chatSession=null;chatSessionRequested=false;if(priorSession&&requested)void closeRoomSession(priorSession);
  for(const item of chatPending.values())if(!item.done&&!item.contained)item.containmentStatus='Public chat pilot stopped before sender identity could be verified.';
  privatePilotConnected=false;autoRename.disabled=false;autoSpam.disabled=false;saveEvidence.disabled=false;chatEvidenceEnabled=false;containmentClaims.clear();evidenceNotice();
@@ -724,6 +788,16 @@ async function checkChat(epoch){
   }
   if(['Disconnected / restart stream','Zoom rejected handshake','Stopped / cleared'].some(v=>data.state.startsWith(v))){failure=data.state;throw Error();}
   privatePilotConnected=!data.full&&data.state==='Public chat connected';
+  if(!privatePilotConnected)coordination.dropChat();
+  // Correlation is independent of the auto-containment checkbox and uses only
+  // authenticated, verified sender UUIDs from the current complete chat feed.
+  // Read before individual waiting-room requests can change the roster.
+  const observedAt=Date.now();
+  if(privatePilotConnected)for(const a of data.alerts){
+    if(a.mapping==='verified'&&a.repetitions===chatLimit(el('mode').value)&&Number.isFinite(a.span)&&a.span>=0&&a.span<=5000&&Number.isSafeInteger(a.at)&&observedAt-a.at<=15000){
+      recordCoordination({uuid:a.targetUUID,kind:'chat',at:a.at,id:a.id},observedAt);
+    }
+  }
   if(pruneContainment())renderQueue();
   feedTone(privatePilotConnected?'live':'waiting');
   write('chatState',data.full?'Partial coverage':data.state+' / '+data.count+' posts');
@@ -746,6 +820,7 @@ async function checkChat(epoch){
    chatPending.delete(id);
   }
   chatSeen=current;
+  evaluateCoordination(observedAt);
   chatTimer=setTimeout(()=>checkChat(epoch),1500);
  }catch{if(epoch===chatEpoch){clearChat();feedTone('error');write('chatState',failure);}}
 }
@@ -778,7 +853,7 @@ function reset(title,note,host=false) {
       el('historyList').replaceChildren();el('containmentHistory').open=false;
       el('logExport').value='';el('logExport').hidden=true;
     }
-    renderQueue(); el("review").open=false; scan=tracker(); roomReport={tier:0,flags:[],people:[]}; write("signals",""); write("level",""); clearTimeout(timer); running=false; previous=null; log=[]; events=[];
+    renderQueue(); el("review").open=false; scan=tracker(); coordination=coordinationTracker(); roomReport={tier:0,flags:[],people:[]}; write("signals",""); write("level",""); clearTimeout(timer); running=false; previous=null; log=[]; events=[];
     totals={joins:0,leaves:0,names:0};
     el('panel').hidden=true; el('roomCard').hidden=true; el('chat').hidden=true; el('host').hidden=!host;
     write('state',title); write('note',note); write('alert',''); write('count','-');write('liveCount','–');
@@ -790,7 +865,7 @@ function reset(title,note,host=false) {
   }
   const ready=()=>reset('Dashboard ready','Monitoring is off. Start to compare the participant list every 3 seconds.',true);
   function start() {
-    running=true;lastTone=-Infinity; write('state','Checking host access...'); write('note','Reading the initial count.');
+    running=true;lastTone=-Infinity;lastToneTier=0; write('state','Checking host access...'); write('note','Reading the initial count.');
     write('action','Stop monitoring'); el('action').onclick=ready; sample(++generation);
   }
   async function sample(token) {
@@ -814,7 +889,11 @@ function reset(title,note,host=false) {
         if(events.length)el('feed').replaceChildren(...events.map(t=>{const li=document.createElement('li');li.textContent=t;return li}));
         keys.forEach(k=>write(k,totals[k]+=delta[k]));
         write('count',next.size);write('liveCount',next.size); el('panel').hidden=false; el('roomCard').hidden=false; el('chat').hidden=false;
-        roomReport=report; display(roomReport); if(queue.update(report,stamp)){renderQueue();notifyAlert(report.tier);}
+        roomReport=report;
+        for(const signal of report.disruptions)recordCoordination(signal,now);
+        const newRosterAlert=queue.update(report,stamp);
+        const coordinatedTier=evaluateCoordination(now);
+        if(!coordinatedTier){display(roomReport);if(newRosterAlert){renderQueue();notifyAlert(report.tier);}}
         void automaticRename(report);
         write('state','Monitoring this room'); write('note','Updated '+stamp+' - Totals since start');
       }

@@ -58,3 +58,24 @@ assert(!JSON.stringify(q.list()).includes('SECRET'));
 for(let i=0;i<260;i++){q.update(quiet,i);q.update(alertEvent,i)}
 assert.equal(q.list().length,250);assert.equal(q.log().length,250);assert(q.dropped()>0);
 console.log('PASS alert retention, deduplication, review, limit and privacy');
+
+// Correlation uses distinct verified UUIDs, bounded event time and episode dedup.
+const {coordinationTracker}=require('./check.js');
+const ct=coordinationTracker(),u=i=>`00000000-0000-4000-8000-00000000000${i}`;
+const sig=(i,kind,at,id)=>({uuid:u(i),kind,at,id});
+ct.add(sig(1,'chat',1000,'one'),1000);
+ct.add(sig(1,'rename',1001),1001);
+ct.add(sig(2,'chat',1000,'one'),1001); // same receiver event cannot become two identities
+ct.add({uuid:'temporary',kind:'chat',at:1001,id:'two'},1001);
+assert.equal(ct.evaluate(1001),null);
+ct.add(sig(2,'rename',1002),1002);
+assert.deepEqual(ct.evaluate(1002),{tier:2,count:2,kinds:['public chat spam','repeated name changes']});
+assert.equal(ct.evaluate(1003),null);
+ct.add(sig(3,'return',1003),1003);
+assert.equal(ct.evaluate(1003).tier,3);
+assert.equal(ct.evaluate(1004),null);
+ct.add(sig(1,'rename',32000),32000);ct.add(sig(2,'rename',32001),32001);
+assert.equal(ct.evaluate(32001).tier,2,'a quiet interval rearms even if the next observation arrives after expiry');
+ct.clear(32002);ct.add(sig(1,'chat',32001,'old1'),32003);ct.add(sig(2,'chat',32002,'old2'),32003);assert.equal(ct.evaluate(32003),null);
+ct.add(sig(1,'chat',32003,'new1'),32003);ct.add(sig(2,'chat',32003,'new2'),32003);ct.dropChat();assert.equal(ct.evaluate(32003),null);
+console.log('PASS coordinated disruption: distinct UUIDs, cross-kind dedupe, warning/critical, episode expiry, clear watermark, chat interruption');
