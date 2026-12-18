@@ -29,7 +29,8 @@ function detector(key,report) {
    g.until=end+10000;
    const a=aliases.get(who)||{label:'Guest '+(++serial)};
    a.last=now;aliases.set(who,a);
-   report({label:a.label,at:end,span,delay:Math.max(0,now-end)});
+   // Sender id and text are passed transiently to the caller only on a confirmed match.
+   report({label:a.label,at:end,span,delay:Math.max(0,now-end)}, {user, text:c.data});
    return 'alert';
   }
   return 'accepted';

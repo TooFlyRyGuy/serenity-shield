@@ -7,6 +7,8 @@ const validId=v=>typeof v==='string'&&v.length>0&&v.length<=256&&!/[\x00-\x20\x7
 const validSession=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
 const roomId=(key,uuid)=>mac(key,'room:'+uuid);
 const ownerId=(key,uid)=>mac(key,'owner:'+uid);
+const uuidId=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
+const userId=v=>Number.isSafeInteger(v)&&v>0&&v<=4294967295;
 const IDLE_MS=25000, ABSOLUTE_MS=120000, REPLAY_MS=610000;
 function endpoint(list){
  for(const item of String(list).split(',')){
@@ -28,7 +30,7 @@ export default {async fetch(req,env){
   if(Number(req.headers.get('content-length'))>4096)return reply(413);
   let s;try{const raw=await req.text();if(raw.length>4096)return reply(413);s=JSON.parse(raw)}catch{return reply(400)}
   if(!validId(s?.room)||!validId(s.user)||!validSession(s.session)||!['arm','status','stop'].includes(s.action))return reply(400);
-  return room(s.room).fetch('https://internal/session',{method:'POST',body:JSON.stringify({room:s.room,owner:ownerId(key,s.user),session:s.session,action:s.action})});
+  return room(s.room).fetch('https://internal/session',{method:'POST',body:JSON.stringify({room:s.room,owner:ownerId(key,s.user),session:s.session,action:s.action,evidence:s.evidence===true})});
  }
  if(path!=='/zoom'||req.method!=='POST')return reply(404);
  const ts=req.headers.get('x-zm-request-timestamp');
@@ -74,7 +76,7 @@ export class Room {
   let data;try{data=await req.json()}catch{return reply(400)}
   this.isLive();this.prune();
   if(path==='/session'){
-   const {action,owner,session,room}=data;
+   const {action,owner,session,room,evidence}=data;
    if(!validId(room)||!validSession(session)||typeof owner!=='string'||! /^[a-f0-9]{64}$/.test(owner))return reply(400);
    const current=this.lease;
    const matches=current&&same(current.owner,owner)&&same(current.session,session)&&same(current.room,room);
@@ -82,7 +84,7 @@ export class Room {
     if(matches)return this.status(); // Retries cannot renew or reset the absolute limit.
     if(current)return reply(409);
     if(this.retired.has(session))return reply(410);
-    const now=Date.now();this.lease={owner,session,room,armedAt:now,deadline:now+IDLE_MS,absolute:now+ABSOLUTE_MS};
+    const now=Date.now();this.lease={owner,session,room,armedAt:now,deadline:now+IDLE_MS,absolute:now+ABSOLUTE_MS,evidence:evidence===true};
     this.stop('Room authorized / waiting for stream');this.scheduleExpiry();return this.status();
    }
    if(action==='stop'&&!current){this.retire(session);return reply(410)} // cancel even if stop arrives before arm
@@ -107,9 +109,16 @@ export class Room {
   if(this.used.size>=1024)return reply(429);
   let url;try{url=endpoint(urls)}catch{return reply(400)}
   this.used.set(id,Date.now()+REPLAY_MS);
-  const ctx=this.active={id,url,room,sockets:[],tries:0,generation:0};
+  const ctx=this.active={id,url,room,sockets:[],tries:0,generation:0,version:2,participants:new Map(),ambiguous:new Set()};
   const salt=randomBytes(32);
-  ctx.scan=detector(v=>mac(salt,v),a=>{this.alerts=[a,...this.alerts].slice(0,8)});
+  ctx.scan=detector(v=>mac(salt,v),(a,match)=>{
+   // V2 signaling is the sole authoritative sender -> SDK participant UUID source.
+   const target=ctx.version===2&&!ctx.ambiguous.has(match.user)?ctx.participants.get(match.user):null;
+   const alert={...a,id:randomBytes(16).toString('hex')};
+   if(target)alert.targetUUID=target;
+   if(this.lease?.evidence===true)alert.evidence={text:match.text.slice(0,2048),truncated:match.text.length>2048,repetitions:3};
+   this.alerts=[alert,...this.alerts].slice(0,8);
+  });
   this.connect(ctx);return reply(204);
  }
  connect(ctx){
@@ -121,13 +130,13 @@ export class Room {
    if(!current())return;
    ctx.generation++;clearInterval(ctx.watch);
    for(const ws of ctx.sockets)try{ws.close()}catch{}
-   ctx.sockets=[];
+   ctx.sockets=[];ctx.participants.clear();ctx.ambiguous.clear();this.alerts=this.alerts.map(({targetUUID,...a})=>a);
    if(++ctx.tries>3)return this.stop('Disconnected / restart stream');
-   this.state='Reconnecting';this.full=true;
+   this.state='Reconnecting';if(ctx.version!==1||this.count>0)this.full=true;
    ctx.timer=setTimeout(()=>this.connect(ctx),1000*2**ctx.tries);
   };
   const {ZOOM_CLIENT_ID:id,ZOOM_CLIENT_SECRET:secret}=this.env,uuid=ctx.room;
-  const auth={meeting_uuid:uuid,rtms_stream_id:ctx.id,protocol_version:1,signature:mac(secret,[id,uuid,ctx.id].join(','))};
+  const auth={meeting_uuid:uuid,rtms_stream_id:ctx.id,protocol_version:ctx.version,signature:mac(secret,[id,uuid,ctx.id].join(','))};
   const send=(ws,m)=>ws.send(JSON.stringify(m));
   const open=(url,signal)=>{
    const ws=new WebSocket(url);ctx.sockets.push(ws);ws.binaryType='arraybuffer';
@@ -140,10 +149,31 @@ export class Room {
      const m=JSON.parse(typeof data==='string'?data:new TextDecoder().decode(data));ws.last=Date.now();
      if(m.msg_type===12)return send(ws,{msg_type:13,timestamp:m.timestamp});
      if(!ready&&m.msg_type===(signal?4:2)){
-      if(m.status_code!==0)return this.stop('Zoom rejected handshake / '+Number(m.status_code));
+      if(m.status_code!==0){
+       // If V2 explicitly rejects the signaling handshake, keep the proven V1
+       // detector as an alert-only fallback. It never supplies a target UUID.
+       if(!signal&&ctx.version===2){ctx.version=1;return fail()}
+       return this.stop('Zoom rejected handshake / '+Number(m.status_code));
+      }
       ready=true;
-      if(!signal){const urls=m.media_server.server_urls;return open(endpoint(urls.chat||urls.all),ws)}
+      if(!signal){const urls=m.media_server.server_urls;return open(endpoint(urls.chat||(ctx.version===1?urls.all:undefined)),ws)}
       send(signal,{msg_type:7,rtms_stream_id:ctx.id});this.state='Public chat connected';ctx.tries=0;return;
+     }
+     if(!signal&&ready&&ctx.version===2&&m.msg_type===6&&m.event?.event_code===4&&m.event.media_type===16&&Number.isSafeInteger(m.event.timestamp)&&m.event.timestamp>=this.lease.armedAt-2000&&m.event.timestamp<=Date.now()+10000&&Array.isArray(m.event.participants)){
+      // Accept only chat participant-info events from the authenticated signaling socket.
+      for(const p of m.event.participants.slice(0,1000)){
+       if(!userId(p?.user_id)||!uuidId(p.participant_uuid))continue;
+       const uid=p.user_id, uuid=p.participant_uuid.toLowerCase(), prior=ctx.participants.get(uid);
+       if(ctx.ambiguous.has(uid))continue;
+       // Conflicting or many-to-one identities are unsafe for automated action.
+       const other=[...ctx.participants].find(([key,value])=>key!==uid&&value===uuid);
+       if((prior&&prior!==uuid)||other){
+        ctx.ambiguous.add(uid);ctx.participants.delete(uid);
+        if(other){ctx.ambiguous.add(other[0]);ctx.participants.delete(other[0]);}
+        this.alerts=this.alerts.map(a=>a.targetUUID===uuid||a.targetUUID===prior?(({targetUUID,...rest})=>rest)(a):a);
+       }else if(ctx.participants.size<5000)ctx.participants.set(uid,uuid);
+      }
+      return;
      }
      if(signal&&ready&&m.msg_type===18){
       const result=ctx.scan.accept(m);

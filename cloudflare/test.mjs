@@ -11,14 +11,14 @@ globalThis.WebSocket=class extends EventTarget{
 const env={HOST_KEY:'k'.repeat(40),ZOOM_CLIENT_ID:'client',ZOOM_CLIENT_SECRET:'secret',ZOOM_SECRET_TOKEN:'token'};
 // Deliberately no MEETING_UUID: room access derives from signed principal + meeting.
 env.ROOMS={idFromName:v=>v,get:name=>({fetch:(u,o)=>{if(!rooms.has(name))rooms.set(name,new Room({},env));return rooms.get(name).fetch(new Request(u,o))}})};
-const session=(action,{key=env.HOST_KEY,room='room/A+',user='hostA',id='a'.repeat(32)}={})=>
- worker.fetch(new Request('https://example.org/session',{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({action,room,user,session:id})}),env);
+const session=(action,{key=env.HOST_KEY,room='room/A+',user='hostA',id='a'.repeat(32),evidence=false}={})=>
+ worker.fetch(new Request('https://example.org/session',{method:'POST',headers:{Authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({action,room,user,session:id,evidence})}),env);
 const event=(action='started',{key='token',room='room/A+',url='srt://other,wss://test.zoom.us',stream='s1',user='hostA',original=true,at=Date.now()}={})=>{
  const ts=Math.floor(Date.now()/1000),body=JSON.stringify({event:'meeting.rtms_'+action,event_ts:at,payload:{meeting_uuid:room,rtms_stream_id:stream,server_urls:url,operator_id:user,is_original_host:original}});
  return worker.fetch(new Request('https://example.org/zoom',{method:'POST',body,headers:{'x-zm-request-timestamp':String(ts),'x-zm-signature':'v0='+createHmac('sha256',key).update('v0:'+ts+':'+body).digest('hex')}}),env)
 };
 const status=async(opts)=>{const r=await session('status',opts);assert.equal(r.status,200);return r.json()};
-const socket=(s)=>{s.dispatchEvent(new Event('open'));assert.equal(s.sent[0].sequence,1);s.push({msg_type:2,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us'}}});const m=sockets.at(-1);m.dispatchEvent(new Event('open'));assert.equal(m.sent[0].media_type,16);m.push({msg_type:4,status_code:0});assert.equal(s.sent[1].msg_type,7);m.push({msg_type:12,timestamp:9});assert.equal(m.sent[1].msg_type,13);return m};
+const socket=(s)=>{s.dispatchEvent(new Event('open'));assert.equal(s.sent[0].sequence,1);assert.equal(s.sent[0].protocol_version,2);s.push({msg_type:2,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us'}}});const m=sockets.at(-1);m.dispatchEvent(new Event('open'));assert.equal(m.sent[0].media_type,16);assert.equal(m.sent[0].protocol_version,2);m.push({msg_type:4,status_code:0});assert.equal(s.sent[1].msg_type,7);m.push({msg_type:12,timestamp:9});assert.equal(m.sent[1].msg_type,13);return m};
 const message=(id,ts=Date.now(),type=1,user=1,data='test message')=>({msg_type:18,content:{timestamp:ts,chat_session:{type},operation_type:1,sender:{user_id:user},message_id:String(id),data}});
 try{
 assert.equal((await worker.fetch(new Request('https://example.org/status'),env)).status,401);
@@ -42,16 +42,25 @@ assert.equal((await event('started',{url:'wss://untrusted.example'})).status,400
 await event();await event();assert.equal(sockets.length,1);
 assert.equal((await event('started',{stream:'wrong'})).status,409);
 const a=socket(sockets[0]);assert.equal(sockets[0].sent[0].meeting_uuid,'room/A+');
-const bOpts={room:'room/B/',user:'hostB',id:'b'.repeat(32)};
+const bOpts={room:'room/B/',user:'hostB',id:'b'.repeat(32),evidence:true};
 assert.equal((await session('arm',bOpts)).status,200);
 await event('started',{room:'room/B/',user:'hostB',stream:'s2'});
 const b=socket(sockets[2]);assert.equal(sockets[2].sent[0].meeting_uuid,'room/B/');
 assert.equal(rooms.size,3); // unauthenticated webhook for unarmed room creates no media
+const uuid='00000000-0000-4000-8000-000000000001',uuid2='00000000-0000-4000-8000-000000000002';
+const identity=(...participants)=>({msg_type:6,event:{event_code:4,media_type:16,timestamp:Date.now(),participants}});
+sockets[0].push(identity({user_id:1,participant_uuid:uuid,user_name:'before rename'}));
+sockets[2].push(identity({user_id:1,participant_uuid:uuid2,user_name:'other room'}));
 const t=Date.now();for(const i of [0,1,1,2,3])a.push(message(i,t-(3-i)*2500,i?1:2));
 let sa=await status(),sb=await status(bOpts);
-assert.equal(sa.count,3);assert.equal(sa.alerts.length,1);assert.equal(sa.alerts[0].span,5000);assert(!JSON.stringify(sa).includes('test message'));
+assert.equal(sa.count,3);assert.equal(sa.alerts.length,1);assert.equal(sa.alerts[0].span,5000);assert(!JSON.stringify(sa).includes('test message'));assert.equal(sa.alerts[0].targetUUID,uuid);assert.match(sa.alerts[0].id,/^[a-f0-9]{32}$/);
 assert.equal(sb.count,0);assert.equal(sb.alerts.length,0);
 b.push(message(10));assert.equal((await status(bOpts)).count,1);assert.equal((await status()).count,3);
+b.push(message(12,Date.now(),2,1,'private ignored'));b.push(message(13,Date.now(),1,1,'another public post'));
+b.push(message(14));b.push(message(15));sb=await status(bOpts);
+assert.equal(sb.alerts[0].targetUUID,uuid2);assert.equal(sb.alerts[0].evidence.text,'test message');assert.equal(sb.alerts[0].evidence.repetitions,3);assert(!JSON.stringify(sb).includes('private ignored'));assert(!JSON.stringify(sb).includes('another public post'));
+sockets[2].push(identity({user_id:1,participant_uuid:uuid,user_name:'ambiguous'}));assert.equal((await status(bOpts)).alerts[0].targetUUID,undefined);
+
 await event('stopped',{stream:'wrong'});assert.equal((await status()).state,'Public chat connected');
 a.dispatchEvent(new Event('close'));assert.equal((await status()).state,'Reconnecting');
 assert.equal((await session('stop')).status,200);assert.equal((await session('status')).status,410);assert(a.closed);
@@ -63,13 +72,19 @@ assert.equal((await session('stop')).status,403); // stale client cannot stop re
 await event('started',{stream:'s3'});assert.equal(sockets.length,5);
 await event('stopped',{stream:'s1'});assert.equal((await status(newOpts)).state,'Connecting');
 await event('stopped',{stream:'s3'});assert.equal((await session('status',newOpts)).status,410);assert(sockets[4].closed);
-assert.equal((await status(bOpts)).count,1);assert(!b.closed);
+assert.equal((await status(bOpts)).count,4);assert(!b.closed);
 // Simulate idle deadline and absolute cap without sleeping. A packet after expiry closes the lease.
 const bRoom=[...rooms.values()].find(r=>r.lease?.session===bOpts.id);bRoom.lease.deadline=Date.now()-1;
 b.push(message(11));assert.equal((await session('status',bOpts)).status,410);assert(b.closed);assert.equal(bRoom.count,0);
+// No UUID is inferred from a name or a data-socket event. V1 fallback stays detection-only.
+const noMap={room:'room/C',user:'hostA',id:'e'.repeat(32)};
+assert.equal((await session('arm',noMap)).status,200);
+await event('started',{room:'room/C',stream:'s4'});const signal=sockets.at(-1),media=socket(signal);
+media.push(identity({user_id:1,participant_uuid:uuid}));for(const i of [20,21,22])media.push(message(i));
+assert.equal((await status(noMap)).alerts[0].targetUUID,undefined);await session('stop',noMap);
 const cap={room:'cap',user:'hostA',id:'d'.repeat(32)};
 assert.equal((await session('arm',cap)).status,200);
 const capRoom=[...rooms.values()].find(r=>r.lease?.session===cap.id);capRoom.lease.absolute=Date.now()-1;
 assert.equal((await session('status',cap)).status,410);
-console.log('PASS signed webhook + original-host binding; authenticated arm/status/stop; independent rooms and streams; foreign users/session rejection; stale/replay rejection; public-only repeat detection; explicit stop, idle/absolute expiry and cleanup.');
+console.log('PASS V2 authenticated signaling UUID mapping, conflict refusal and evidence opt-in; signed webhook + original-host binding; authenticated arm/status/stop; independent rooms and streams; foreign users/session rejection; stale/replay rejection; public-only repeat detection; explicit stop, idle/absolute expiry and cleanup.');
 }finally{for(const room of rooms.values())room.closeLease('done')}
