@@ -12,10 +12,11 @@
 <div hidden id="panel">
 <div id="overview"><h2 id="level"></h2><p id="alert" role="status"></p></div><button id="jump" hidden>Review alerts</button>
 <details id="review" hidden><summary id="summary">Alert review</summary><p>Review activity in Zoom before acting. Marking an alert reviewed only changes this list.</p><ol id="inbox"></ol><button id="clearDone">Clear reviewed</button></details>
+<div aria-label="Room activity"><h2>Room activity</h2><div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div><div id="signals"></div></div>
 <section id="chat" aria-label="ChatGuard"><div class="chatHead"><h2>Public chat</h2><strong id="chatState" role="status">Off</strong></div>
 <button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p>
 <details><summary>Chat test tools</summary><button id="chatTest">Simulate 3 repeated posts</button></details></section>
-<details class="secondary"><summary>Room activity</summary><div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div><div id="signals"></div><h2>Recent activity</h2><ol id="feed"></ol></details>
+<details class="secondary"><summary>Recent activity</summary><ol id="feed"></ol></details>
 </div>
 <details class="secondary"><summary>Settings &amp; information</summary><label for="mode">Alert sensitivity</label><select id="mode"><option value="normal">Standard</option><option value="high">High</option><option value="low">Low</option></select><p id="rules"></p><footer>Activity stays in memory. Brief changes between checks may be missed. Stop to clear activity. Optional public chat only. No audio or video capture or automatic moderation.</footer></details>
 </div></section></main></body></html>
