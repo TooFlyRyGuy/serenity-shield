@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('nod
 const script=fs.readFileSync(require('node:path').join(__dirname,'check.js'),'utf8');
 const flush=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r))};
 const target='00000000-0000-4000-8000-000000000001',other='00000000-0000-4000-8000-000000000002';
-function harness({role='host',delayArm=false,targetRole='attendee',targetId=target,duplicate=false,alerts=[],full=false}={}){
+function harness({role='host',delayArm=false,targetRole='attendee',targetId=target,duplicate=false,alerts=[],full=false,moveError=null,confirmMove=true}={}){
  const elements=new Map(),timers=new Map(),calls=[],sdkCalls=[],deferred={};let timerId=0,streaming=false;
  const make=()=>({dataset:{},hidden:false,disabled:false,checked:false,value:'normal',textContent:'',children:[],append(...items){this.children.push(...items)},after(){},before(){},setAttribute(){},removeAttribute(){},replaceChildren(...items){this.children=items},querySelector(){return make()},focus(){},scrollIntoView(){},add(){}});
  const el=id=>{if(!elements.has(id))elements.set(id,make());return elements.get(id)};
@@ -11,8 +11,8 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
   config:async()=>({runningContext:'inMeeting',unsupportedApis:[]}),
   getUserContext:async()=>({role,participantUUID:'hostUuid'}),
   getMeetingParticipants:async()=>({participants:[{role,screenName:'Host',participantUUID:'hostUuid'},{role:targetRole,screenName:'Renamed Tester',participantUUID:targetId},...(duplicate?[{role:'attendee',screenName:'duplicate',participantUUID:targetId}]:[])]}),
-  putParticipantToWaitingRoom:async({participantUUID})=>{sdkCalls.push('move:'+participantUUID)},
-  getWaitingRoomParticipants:async()=>({participants:[{participantUUID:targetId}]}),
+  putParticipantToWaitingRoom:async({participantUUID})=>{sdkCalls.push('move:'+participantUUID);if(moveError)throw {code:moveError,message:'raw private details'}},
+  getWaitingRoomParticipants:async()=>({participants:confirmMove?[{participantUUID:targetId}]:[]}),
   getAppContext:async()=>({context:'zoom-signed-context'}),
   getRTMSStatus:async()=>({rtmsStatus:[{status:streaming?'started':'stopped'}]}),
   startRTMS:async()=>{assert.equal(calls.at(-1).action,'arm');sdkCalls.push('start');streaming=true},
@@ -25,10 +25,10 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
   return {ok:true,status:200,json:async()=>({state:action==='arm'?'Room authorized / waiting for stream':action==='stop'?'Stopped / cleared':'Public chat connected',count:action==='status'?1:0,alerts:action==='status'?alerts:[],full:action==='status'&&full})}
  };
  vm.runInNewContext(script,{document:{getElementById:el,createElement:make,createTextNode:v=>({textContent:v}),querySelector:()=>el('version')},window:{zoomSdk:sdk,addEventListener(){}},crypto:crypto.webcrypto,AbortSignal,fetch,Date,console,Option:function(){},location:{reload(){}},setTimeout(fn,ms){const n=++timerId;timers.set(n,{fn,ms});return n},clearTimeout(id){timers.delete(id)}});
- return {el,calls,sdkCalls,deferred,runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAlerts(v){alerts=v}};
+ return {el,calls,sdkCalls,deferred,runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAlerts(v){alerts=v},setMoveError(v){moveError=v}};
 }
 (async()=>{
- const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 14');
+ const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 15');
  host.el('action').onclick();await flush();
  host.el('chatToggle').onclick();await flush();assert.deepEqual(host.calls.map(c=>c.action),['arm']);assert.deepEqual(host.sdkCalls,['start']);
  await host.runTick(1500);await flush();assert.equal(host.el('chatState').textContent,'Public chat connected / 1 posts');assert.equal(host.calls[0].session,host.calls[1].session);assert.equal(host.calls[0].mode,'normal');
@@ -56,8 +56,22 @@ function harness({role='host',delayArm=false,targetRole='attendee',targetId=targ
  const expired=await runAlert({alerts:[{...alert,at:Date.now()-16000}]});assert.deepEqual(expired.sdkCalls,['start']);
  const v1=await runAlert({alerts:[{...alert,targetUUID:undefined,mapping:'v1',senderId:1234}]});assert.deepEqual(v1.sdkCalls,['start']);assert.match(v1.el('logExport').value,/RTMS V1/);
  
+ // Manual containment after the RTMS pilot is stopped: host selection is
+ // rechecked against live roster and cannot be erased by polling/expiry.
+ const manual=await runAlert({alerts:[{...alert,targetUUID:undefined,mapping:'pending'}]});
+ const choose=h=>{const row=h.el('inbox').children[0];const select=row.children.find(x=>typeof x.onchange==='function');assert(select);select.value=target;select.onchange();return row.children.find(x=>x.textContent==='Contain participant')};
+ choose(manual);
+ manual.setAlerts([{...alert,targetUUID:undefined,mapping:'expired'}]);await manual.runTick(1500);await flush();
+ let row=manual.el('inbox').children[0];let select=row.children.find(x=>typeof x.onchange==='function');assert.equal(select.value,target);
+ manual.el('chatToggle').onclick();await flush();
+ row=manual.el('inbox').children[0];const button=row.children.find(x=>x.textContent==='Contain participant');assert(button&&!button.disabled);button.onclick();await flush();
+ assert.deepEqual(manual.sdkCalls,['start','stop','move:'+target]);assert.match(manual.el('logExport').value,/Contained/);
+ const rejected=await runAlert({moveError:'10240'});assert.match(rejected.el('logExport').value,/Zoom error 10240/);assert(!rejected.el('logExport').value.includes('raw private details'));
+ rejected.setMoveError(null);choose(rejected).onclick();await flush();assert.equal(rejected.sdkCalls.filter(x=>x.startsWith('move:')).length,2);assert.match(rejected.el('logExport').value,/Contained/);
+ const notConfirmed=await runAlert({confirmMove:false});assert.match(notConfirmed.el('logExport').value,/membership not yet confirmed/);assert(!notConfirmed.el('logExport').value.includes('Contained:'));
  const partial=await runAlert({full:true});assert.deepEqual(partial.sdkCalls,['start']);assert.equal(partial.el('level').textContent,'Caution');assert.match(partial.el('logExport').value,/coverage is incomplete/);
+ console.log('PASS manual selection retained through identity expiry and pilot stop; SDK error code and actual confirmation tested.');
  console.log('PASS chat Caution survives roster polling and clears after review; blocked automation visibly explained.');
  console.log('PASS late mapping with no duplicate alert, cleared/disabled/expired/V1 refusal; automatic spam containment, renamed unique UUID, host/cohost/unknown rejection, partial coverage refusal, preference, evidence opt-in, archive and log across stop, replay refusal');
- console.log('PASS Development 14 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
+ console.log('PASS Development 15 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, co-host chat refusal, late arm canceled without SDK start.');
 })().catch(e=>{console.error(e);process.exitCode=1});

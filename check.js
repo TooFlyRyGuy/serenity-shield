@@ -143,7 +143,7 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('main>section>small').textContent='DEVELOPMENT / 14';
+  document.querySelector('main>section>small').textContent='DEVELOPMENT / 15';
   let unsupported=new Set();
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
@@ -164,22 +164,30 @@ else {
     return rows.filter(p=>isAttendee(p)&&p.participantUUID!==host&&rows.filter(q=>q.participantUUID===p.participantUUID).length===1);
   }
   function freshAlert(item){
-    return running&&!item.done&&queue.list().includes(item)&&Date.now()-item.created<120000&&
+    return running&&!item.done&&!item.contained&&queue.list().includes(item)&&Date.now()-item.created<120000&&
       (item.chatEpoch==null||(chatEnabled&&item.chatEpoch===chatEpoch));
   }
+  // A host-confirmed live manual selection is independent of the stream's
+  // short identity lease. It is still limited to the current monitored room.
+  const manualFresh=item=>running&&item.source==='chat'&&!item.done&&!item.contained&&queue.list().includes(item);
   async function containTarget(item,target,manual){
-    if(containmentBusy||!freshAlert(item))return;
+    const token=generation, expectedHost=containmentHost;
+    const active=()=>token===generation&&(manual?manualFresh(item):freshAlert(item)&&(!item.automatic||automaticActive(item)));
     const roleOK=r=>!manual&&item.automatic==='spam'?originalHostRole(r):allowed(r);
-    const token=generation, expectedHost=containmentHost, active=()=>token===generation&&freshAlert(item)&&(manual||!item.automatic||automaticActive(item));
     const setStatus=message=>{item.containmentStatus=message;if(token===generation&&queue.list().includes(item))renderQueue()};
-    if(!expectedHost||!['getUserContext','getMeetingParticipants','putParticipantToWaitingRoom','getWaitingRoomParticipants'].every(available)){
-      setStatus('Containment unavailable: check Zoom client and app permissions.');return;
+    if(containmentBusy){setStatus('Another containment request is in progress. Please wait.');return;}
+    if(!active()){setStatus('No change made: this alert is no longer active.');return;}
+    const missing=['getUserContext','getMeetingParticipants','putParticipantToWaitingRoom','getWaitingRoomParticipants'].filter(name=>!available(name));
+    if(!expectedHost||missing.length){
+      setStatus('Containment unavailable: '+(missing.length?'Zoom APIs unavailable: '+missing.join(', '):'host identity missing')+'.');return;
     }
+    if(manual)for(const [id,pending] of chatPending)if(pending===item)chatPending.delete(id);
     containmentBusy=true; item.containmentStatus='Checking live attendee identity…';renderQueue();
-    let issued=false;
+    let stage='host verification', accepted=false;
     try{
       const user=await limit(sdk.getUserContext());
       if(!active()||!roleOK(user.role)||user.participantUUID!==expectedHost)throw Error('Host or session changed');
+      stage='attendee verification';
       const {participants}=await limit(sdk.getMeetingParticipants());
       if(!active())throw Error('Alert expired');
       const live=!manual&&item.automatic==='spam'?chatTarget(participants,user.participantUUID,item.targetUUID):candidates(participants,user.participantUUID).find(p=>p.participantUUID===target.participantUUID);
@@ -187,17 +195,23 @@ else {
       if(manual&&(live.screenName!==target.screenName||participants.filter(p=>p.screenName===live.screenName).length!==1))throw Error('Sender name changed or is ambiguous; review again');
       const now=await limit(sdk.getUserContext());
       if(!active()||!roleOK(now.role)||now.participantUUID!==expectedHost)throw Error('Host or session changed');
-      issued=true;
+      stage='waiting-room move';
       await limit(sdk.putParticipantToWaitingRoom({participantUUID:live.participantUUID}));
-      item.contained=true;
+      accepted=true;
       if(!active()){item.containmentStatus='Move requested; verify in Zoom.';return;}
+      stage='waiting-room verification';
       const waiting=await limit(sdk.getWaitingRoomParticipants());
-      const verified=Array.isArray(waiting.participants)&&waiting.participants.some(p=>p.participantUUID===live.participantUUID);
-      item.containmentStatus=verified?'Contained: '+live.screenName+' is in the waiting room.':'Move requested for '+live.screenName+'; verify in Zoom.';
+      const verified=Array.isArray(waiting.participants)&&waiting.participants.some(p=>p.participantUUID===live.participantUUID||(participantUuid(p.participantUUID)&&participantUuid(live.participantUUID)&&p.participantUUID.toLowerCase()===live.participantUUID.toLowerCase()));
+      item.contained=verified;
+      item.containmentStatus=verified?'Contained: '+live.screenName+' is in the waiting room.':'Move requested for '+live.screenName+'; waiting-room membership not yet confirmed. Verify in Zoom before retrying.';
       if(manual||item.automatic==='spam')item.containmentStatus+=' Existing messages were not deleted.';
-    }catch{
-      item.contained=issued;
-      item.containmentStatus=issued?'Move not independently confirmed. Verify in Zoom before retrying.':'No change made: attendee, host, alert, or permission could not be verified.';
+    }catch(error){
+      // Only safe numerical Zoom status codes, never raw errors/request IDs.
+      const code=String(error?.code??'');
+      const detail=/^\d{5}$/.test(code)?' Zoom error '+code+'.':'';
+      const hint={10237:' Participant is already in the waiting room.',10239:' Hosts and co-hosts cannot be moved.',10240:' Waiting room is not supported for this meeting.'}[code]||'';
+      item.contained=false;
+      item.containmentStatus=(accepted?'Move accepted but not independently confirmed.':stage==='waiting-room move'?'Waiting-room move not confirmed.':'No change made: '+stage+' failed.')+detail+hint+' Verify in Zoom before retrying.';
     }finally{
       containmentBusy=false;if(token===generation)renderQueue();
     }
@@ -225,7 +239,7 @@ else {
   function actionsFor(item,li){
     if(item.containmentStatus){const p=document.createElement('p');p.textContent=item.containmentStatus;p.setAttribute('role','status');li.append(p);}
     if(item.done||item.contained||item.automatic==='rename'||(!item.targets?.length&&item.chatEpoch==null))return;
-    if(!freshAlert(item)){const p=document.createElement('p');p.textContent='Containment unavailable: alert is no longer active.';li.append(p);return;}
+    if(!(item.source==='chat'?manualFresh(item):freshAlert(item))){const p=document.createElement('p');p.textContent='Containment unavailable: alert is no longer active.';li.append(p);return;}
     const list=candidates(containmentRoster,containmentHost);
     if(item.targets?.length){
       for(const target of item.targets){
@@ -238,10 +252,14 @@ else {
     const note=document.createElement('p');note.textContent='Confirm the sender in Zoom chat, then select them below.';li.append(note);
     const sel=document.createElement('select');sel.setAttribute('aria-label','Confirmed sender in Zoom chat');
     sel.add(new Option('Select confirmed sender…',''));
-    for(const p of list.filter(p=>containmentRoster.filter(q=>q.screenName===p.screenName).length===1))sel.add(new Option(p.screenName,p.participantUUID));
-    const btn=document.createElement('button');btn.textContent='Contain participant';btn.disabled=true;
-    sel.disabled=containmentBusy;sel.onchange=()=>{btn.disabled=containmentBusy||!sel.value};
-    btn.onclick=()=>{const p=list.find(q=>q.participantUUID===sel.value);if(p)void containTarget(item,p,true)};
+    const selectable=list.filter(p=>containmentRoster.filter(q=>q.screenName===p.screenName).length===1);
+    for(const p of selectable)sel.add(new Option(p.screenName,p.participantUUID));
+    // Do not silently reset the host's selection on an identity/poll update.
+    const retained=selectable.find(p=>item.manualSelection?.uuid===p.participantUUID&&item.manualSelection?.name===p.screenName);
+    sel.value=retained?.participantUUID||'';
+    const btn=document.createElement('button');btn.textContent='Contain participant';btn.disabled=containmentBusy||!sel.value;
+    sel.disabled=containmentBusy;sel.onchange=()=>{const p=selectable.find(q=>q.participantUUID===sel.value);item.manualSelection=p?{uuid:p.participantUUID,name:p.screenName}:null;btn.disabled=containmentBusy||!p};
+    btn.onclick=()=>{const p=selectable.find(q=>q.participantUUID===sel.value);if(p)void containTarget(item,p,true)};
     li.append(sel,btn);
   }
   function renderQueue(){
@@ -278,7 +296,7 @@ else {
    }));
    if(el('logExport').hidden===false)el('logExport').value=logText();
   }
-  function logText(){return JSON.stringify({app:'Serenity Shield',build:14,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse()},null,2)}
+  function logText(){return JSON.stringify({app:'Serenity Shield',build:15,exportedAt:new Date().toISOString(),dropped:queue.dropped(),incidents:queue.log().reverse()},null,2)}
   el('clearDone').onclick=()=>{queue.clear();renderQueue()};
   el('clearAll').onclick=()=>{queue.archiveAll();renderQueue();el('review').open=false;};
   el('showLog').onclick=()=>{const t=el('logExport');t.hidden=!t.hidden;if(!t.hidden){t.value=logText();t.focus();t.select?.()}};
@@ -413,7 +431,8 @@ function clearChat(){
  for(const item of chatPending.values())if(freshAlert(item))item.containmentStatus='Public chat pilot stopped before sender identity could be verified.';
  privatePilotConnected=false;autoRename.checked=false;autoRename.disabled=true;autoSpam.disabled=false;saveEvidence.disabled=false;chatEvidenceEnabled=false;autoAttempted.clear();chatAttempted.clear();
  el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
- el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();chatPending.clear();write('chatDiag','Identity diagnostics will appear after connecting.');
+ el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();chatPending.clear();
+ if(running)renderQueue();
  write('chatState','Off');write('chatToggle',rtmsOwned?'Stop public chat pilot':'Start public chat pilot');
  write('chatNote','Private pilot: repeated public posts within 5 seconds. No message deletion. End the test meeting if stop is not confirmed.');
  if(rtmsOwned)void stopPilot();
@@ -433,7 +452,7 @@ function chatReport(a,practice=false){
 function showChatDiagnostics(d){
  if(!d||!Number.isSafeInteger(d.protocol)){write('chatDiag','Receiver identity diagnostics unavailable.');return;}
  const version=d.reportedProtocol?'reported V'+d.reportedProtocol:'not reported';
- write('chatDiag','RTMS V'+d.protocol+' ('+version+') · identity events '+(d.identityEvents||0)+' · chat identity events '+(d.chatIdentityEvents||0)+' · UUID mappings '+(d.mappings||0)+' · rejected '+(d.rejected||0)+' · conflicts '+(d.conflicts||0));
+ write('chatDiag','RTMS V'+d.protocol+' ('+version+') · identity events '+(d.identityEvents||0)+' · chat identity events '+(d.chatIdentityEvents||0)+' · last identity media '+(d.identityMedia??'not reported')+' · UUID mappings '+(d.mappings||0)+' · rejected '+(d.rejected||0)+' · conflicts '+(d.conflicts||0));
 }
 function numericRosterDiagnostic(rows,senderId){
  if(!Number.isSafeInteger(senderId)||senderId<=0)return 'No temporary sender ID for comparison.';
@@ -534,7 +553,7 @@ el('chatToggle').onclick=()=>{
  if(!running||chatEnabled||rtmsOwned)return clearChat();
  rtmsAttempted=false;rtmsStartTime=0;chatEvidenceEnabled=saveEvidence.checked;saveEvidence.disabled=true;
  try{chatSession=newChatSession()}catch{write('chatState','Secure session unavailable');return;}
- el('chatTest').disabled=true;chatEnabled=true;write('chatState','Authorizing this meeting…');write('chatToggle','Stop public chat pilot');checkChat(++chatEpoch);
+ write('chatDiag','Identity diagnostics will appear after connecting.');el('chatTest').disabled=true;chatEnabled=true;write('chatState','Authorizing this meeting…');write('chatToggle','Stop public chat pilot');checkChat(++chatEpoch);
 };
 el('chatTest').onclick=()=>{
  if(!running||chatEnabled||rtmsOwned)return;
