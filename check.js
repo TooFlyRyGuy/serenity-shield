@@ -122,7 +122,7 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('main>section>small').textContent='DEVELOPMENT / 09';
+  document.querySelector('main>section>small').textContent='DEVELOPMENT / 10';
   let unsupported=new Set();
   const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
@@ -264,7 +264,7 @@ function detector(key,report) {
  let serial=0;
  function purge(now){
   for(const [id,t] of seen)if(now-t>60000)seen.delete(id);
-  for(const [id,g] of groups)if(now-g.last>10000)groups.delete(id);
+  for(const [id,g] of groups)if(now-g.last>15000)groups.delete(id);
   for(const [id,a] of aliases)if(now-a.last>60000)aliases.delete(id);
  }
  function accept(packet,now=Date.now()){
@@ -281,13 +281,13 @@ function detector(key,report) {
   const who=key('sender'+user), fingerprint=key(user+'|'+c.data);
   const g=groups.get(fingerprint)||{times:[],until:-1};
   g.last=now;groups.set(fingerprint,g);
-  g.times=g.times.filter(x=>x>=now-10000);
+  g.times=g.times.filter(x=>x>=now-15000);
   g.times.push(t);g.times.sort((a,b)=>a-b);
   const i=g.times.indexOf(t);
   for(let j=Math.max(0,i-2);j<=Math.min(i,g.times.length-3);j++){
    const end=g.times[j+2],span=end-g.times[j];
-   if(span>2000||end<=g.until)continue;
-   g.until=end+2000;
+   if(span>10000||end<=g.until)continue;
+   g.until=end+10000;
    const a=aliases.get(who)||{label:'Guest '+(++serial)};
    a.last=now;aliases.set(who,a);
    report({label:a.label,at:end,span,delay:Math.max(0,now-end)});
@@ -328,7 +328,7 @@ async function startPilot(epoch,hostId){
  if(epoch===chatEpoch&&running){
    rtmsStartTime=Date.now();
    rtmsTimer=setTimeout(()=>{clearChat();write('chatState','Two-minute pilot complete');},120000);
-   write('chatNote','Pilot start requested. Monitor the Zoom streaming indicator. Stops after two minutes or when stopped here.');
+   write('chatNote','Pilot start requested. Test with 3 identical public posts within 10 seconds. Stops after two minutes or when stopped here.');
  }
 }
 function clearChat(){
@@ -336,7 +336,7 @@ function clearChat(){
  el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
  el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();
  write('chatState','Off');write('chatToggle',rtmsOwned?'Stop public chat pilot':'Start public chat pilot');
- write('chatNote','Private pilot only. Public chat, no message deletion. End the test meeting if stop is not confirmed.');
+ write('chatNote','Private pilot: 3 identical public posts within 10 seconds. No message deletion. End the test meeting if stop is not confirmed.');
  if(rtmsOwned)void stopPilot();
 }
 function chatReport(a,practice=false){
