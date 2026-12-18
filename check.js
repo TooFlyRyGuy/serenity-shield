@@ -73,11 +73,58 @@ function reviewQueue(){
   }
   return {addChat(message,stamp){items.unshift({seq:++seq,stamp,tier:1,message,done:false});items.length=Math.min(items.length,8)},update,list:()=>items,clear:()=>{items=items.filter(i=>!i.done)}};
 }
-if(typeof document==='undefined') module.exports={compare,recent,tracker,allowed,reviewQueue};
+async function emergencyLockdown({sdk,available,active,limit,report}){
+ const results=[];
+ let identity=null;
+ async function host(){
+  if(!active())throw Error('Interrupted');
+  const user=await limit(sdk.getUserContext());
+  if(!active()||!allowed(user.role)||!user.participantUUID||
+    (identity&&identity!==user.participantUUID))throw Error('Host access or meeting changed');
+  identity=user.participantUUID;return user;
+ }
+ const announce=(message)=>{results.push(message);report(results.join(' · '))};
+ async function step(label,apis,fn){
+  if(!apis.every(available)){announce(label+': unavailable');return}
+  try {const u=await host();const message=await fn(u);announce(message)}
+  catch{announce(label+': not confirmed')}
+ }
+ try{await host()}catch{announce('Host access not verified; no changes made');return results}
+ await step('Mute',['toggleParticipantMediaAudio'],async()=>{
+  await limit(sdk.toggleParticipantMediaAudio({audio:false,participantUUIDs:[]}));
+  return 'Mute all: requested successfully';
+ });
+ await step('Waiting room',['getWaitingRoomState','setWaitingRoomState'],async()=>{
+  const state=await limit(sdk.getWaitingRoomState());
+  if(state.waitingRoom===true)return 'Waiting room: already enabled';
+  await host();await limit(sdk.setWaitingRoomState({waitingRoom:true}));
+  await host();const verified=await limit(sdk.getWaitingRoomState());
+  if(verified.waitingRoom!==true)throw Error();
+  return 'Waiting room: enabled';
+ });
+ await step('Cameras',['toggleParticipantMediaVideo'],async(user)=>{
+  const {participants}=await limit(sdk.getMeetingParticipants());
+  const others=participants.filter(p=>p.participantUUID!==user.participantUUID);
+  const ids=[...new Set(others.map(p=>p.participantUUID).filter(id=>typeof id==='string'&&id))];
+  const unknown=others.filter(p=>!p.participantUUID).length;
+  let accepted=0;
+  for(let i=0;i<ids.length;i+=10){
+   try{await host();const batch=ids.slice(i,i+10);
+    await limit(sdk.toggleParticipantMediaVideo({video:false,participantUUIDs:batch}));accepted+=batch.length;
+   }catch{if(!active())break}
+  }
+  return 'Camera-off requests: '+accepted+'/'+(ids.length+unknown)+(accepted<ids.length+unknown?' confirmed, check Zoom':' accepted');
+ });
+ return results;
+}
+if(typeof document==='undefined') module.exports={compare,recent,tracker,allowed,reviewQueue,emergencyLockdown};
 else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
+  document.querySelector('main>section>small').textContent='DEVELOPMENT / 08';
+  let unsupported=new Set();
+  const available=name=>!unsupported.has(name)&&typeof sdk?.[name]==='function';
   
   
   let scan=tracker(), queue=reviewQueue();
@@ -169,11 +216,39 @@ function detector(key,report) {
 }
 // Installed inside the existing dashboard scope. Use the existing lifecycle and alert review.
 let chatEpoch=0,chatTimer,chatSeen=new Set(),chatEnabled=false;
+let rtmsOwned=false,rtmsStarting=false,rtmsStopping=false,rtmsTimer,rtmsAttempted=false;
+async function stopPilot(){
+ clearTimeout(rtmsTimer);
+ if(!rtmsOwned||rtmsStarting||rtmsStopping)return;
+ rtmsStopping=true;el('chatToggle').disabled=true;
+ try{await limit(sdk.stopRTMS());rtmsOwned=false;write('chatNote','Pilot stream stop requested. Verify the Zoom streaming indicator is off.');}
+ catch{write('chatState','Stream stop not confirmed');write('chatNote','Stop RTMS in Zoom or end this private meeting; streaming may continue.');}
+ finally{rtmsStopping=false;el('chatToggle').disabled=false;write('chatToggle',rtmsOwned?'Retry stream stop':'Start public chat pilot');}
+}
+async function startPilot(epoch,hostId){
+ if(typeof hostId!=='string'||!hostId)throw Error('Missing host identity');
+ if(!['getRTMSStatus','startRTMS','stopRTMS'].every(available))throw Error('Update Zoom or authorize RTMS');
+ if(rtmsOwned||rtmsStarting||rtmsStopping)throw Error('Prior stream not cleared');
+ const roomUser=await limit(sdk.getUserContext());
+ if(epoch!==chatEpoch||!running||!allowed(roomUser.role)||roomUser.participantUUID!==hostId)throw Error('Host or room changed');
+ const status=await limit(sdk.getRTMSStatus());
+ if(!Array.isArray(status.rtmsStatus)||status.rtmsStatus.some(s=>s.status!=='stopped'))throw Error('Existing stream not cleared');
+ const current=await limit(sdk.getUserContext());
+ if(epoch!==chatEpoch||!running||!allowed(current.role)||current.participantUUID!==hostId)throw Error('Host or room changed');
+ rtmsOwned=true;rtmsStarting=true;write('chatState','Requesting public chat stream…');
+ try{await limit(sdk.startRTMS());}
+ finally{rtmsStarting=false;if(epoch!==chatEpoch||!running)void stopPilot();}
+ if(epoch===chatEpoch&&running){
+   rtmsTimer=setTimeout(()=>{clearChat();write('chatState','Two-minute pilot complete');},120000);
+   write('chatNote','Pilot start requested. Monitor the Zoom streaming indicator. Stops after two minutes or when stopped here.');
+ }
+}
 function clearChat(){
  el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
  el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();
- write('chatState','Off');write('chatToggle','Check public chat feed');
- write('chatNote','Public chat only. Zoom streaming is controlled separately. No message deletion.');
+ write('chatState','Off');write('chatToggle',rtmsOwned?'Stop public chat pilot':'Start public chat pilot');
+ write('chatNote','Private pilot only. Public chat, no message deletion. End the test meeting if stop is not confirmed.');
+ if(rtmsOwned)void stopPilot();
 }
 function chatReport(a,practice=false){
  const tag=practice?'Practice':'ChatGuard';
@@ -187,7 +262,8 @@ async function checkChat(epoch){
  let failure='Unable to verify Zoom host role';
  if(epoch!==chatEpoch||!running||!chatEnabled)return;
  try{
-  if(!allowed((await limit(sdk.getUserContext())).role))return epoch===chatEpoch&&reset('Monitoring off','Host access changed.');
+  const pilotUser=await limit(sdk.getUserContext());
+  if(!allowed(pilotUser.role))return epoch===chatEpoch&&reset('Monitoring off','Host access changed.');
   failure='Zoom app context unavailable';
   const {context}=await limit(sdk.getAppContext());
   if(epoch!==chatEpoch)return;
@@ -207,6 +283,14 @@ async function checkChat(epoch){
   failure='Unexpected receiver response';
   const data=await r.json();
   if(epoch!==chatEpoch)return;
+  if(!Array.isArray(data.alerts)||typeof data.state!=='string')throw Error();
+  if(!rtmsAttempted){
+   rtmsAttempted=true;
+   if(!['Waiting for test meeting','Stopped / cleared','Disconnected / restart stream'].includes(data.state)||data.full)throw Error();
+   failure='Could not start RTMS / check Zoom';
+   await startPilot(epoch,pilotUser.participantUUID);
+   if(epoch!==chatEpoch)return;
+  }
   feedTone(!data.full&&data.state==='Public chat connected'?'live':'waiting');
   write('chatState',data.full?'Partial coverage':data.state+' / '+data.count+' posts');
   const current=new Set();
@@ -219,11 +303,13 @@ async function checkChat(epoch){
  }catch{if(epoch===chatEpoch){clearChat();feedTone('error');write('chatState',failure);}}
 }
 el('chatToggle').onclick=()=>{
- if(!running||chatEnabled)return clearChat();
- el('chatTest').disabled=true;chatEnabled=true;write('chatState','Checking feed...');write('chatToggle','Disconnect alerts');checkChat(++chatEpoch);
+ if(rtmsStarting||rtmsStopping)return;
+ if(!running||chatEnabled||rtmsOwned)return clearChat();
+ rtmsAttempted=false;
+ el('chatTest').disabled=true;chatEnabled=true;write('chatState','Checking authorized test room…');write('chatToggle','Stop public chat pilot');checkChat(++chatEpoch);
 };
 el('chatTest').onclick=()=>{
- if(!running||chatEnabled)return;
+ if(!running||chatEnabled||rtmsOwned)return;
  const t=Date.now();
  const d=detector(x=>x,a=>chatReport(a,true));
  for(let i=0;i<3;i++)d.accept({msg_type:18,content:{timestamp:t-900+450*i,operation_type:1,chat_session:{type:1},sender:{user_id:1},message_id:'test'+i,data:'practice'}},t);
@@ -236,7 +322,7 @@ function reset(title,note,host=false) { clearChat();
     el('panel').hidden=true; el('host').hidden=!host;
     write('state',title); write('note',note); write('alert',''); write('count','-');
     keys.forEach(k=>write(k,0)); write('feed','No activity recorded.');
-    write('result','Practice only. Meeting controls stay unchanged.');
+    write('result','Ready — no meeting controls changed.'); el('drill').disabled=!host||emergencyBusy;
     write('action',host?'Start monitoring':'Check again');
     el('action').disabled=false;
     el('action').onclick=host?start:()=>location.reload();
@@ -272,11 +358,26 @@ function reset(title,note,host=false) { clearChat();
       timer=setTimeout(()=>sample(token),3000);
     } catch {if(token===generation)reset('Monitoring stopped','Could not verify the host or participant list. Check Zoom permissions and retry.')}
   }
-  el('drill').onclick=()=>write('result','Simulation only - Would lock entry, mute participants and limit sharing to the host. No settings changed.');
+  const lockdown=el('drill'), result=el('result');
+  const emergencyHelp=el('emergencyHelp');
+  const warning=document.createElement('p');
+  warning.textContent='Mutes other participants, requests cameras off, and enables the waiting room. Chat and sharing stay available; participants may restart media. For full suspension use Zoom Host tools below.';
+  warning.id='lockdownDescription';
+  lockdown.textContent='Emergency lockdown';lockdown.setAttribute('aria-describedby','lockdownDescription');
+  emergencyHelp.before(lockdown,warning,result);
+  let emergencyBusy=false;
+  lockdown.onclick=async()=>{
+   if(emergencyBusy||el('host').hidden)return;
+   const token=generation,active=()=>token===generation&&!el('host').hidden;
+   emergencyBusy=true;lockdown.disabled=true;write('result','Applying available host controls…');
+   try{await emergencyLockdown({sdk,available,active,limit,report:message=>{if(active())write('result',message)}})}
+   finally{emergencyBusy=false;lockdown.disabled=el('host').hidden;if(active())result.textContent+=' · Verify in Zoom. No one was removed.'}
+  };
   window.addEventListener('pagehide',()=>reset('Monitoring off','Reopen to reconnect.'));
   (async()=>{
     try {
-      const config=await limit(sdk.config({version:'0.16',capabilities:['getRunningContext','getUserContext','getMeetingParticipants','getAppContext']}));
+      const config=await limit(sdk.config({version:'0.16',capabilities:['getRunningContext','getUserContext','getMeetingParticipants','getAppContext','getSupportedJsApis','toggleParticipantMediaAudio','toggleParticipantMediaVideo','getWaitingRoomState','setWaitingRoomState','startRTMS','stopRTMS','getRTMSStatus']}));
+      unsupported=new Set(config.unsupportedApis||[]);
       if(config.runningContext!=='inMeeting')return reset('Outside a meeting','Open Serenity Shield in a Zoom meeting.');
       if(!allowed((await limit(sdk.getUserContext())).role))return reset('Host or co-host only','The dashboard is available to hosts and co-hosts.');
       ready();
