@@ -52,7 +52,9 @@ assert(!q.update({...alertEvent,flags:['Rapid arrivals (6)']},'10:01'));
 q.update(quiet,'10:02');assert.equal(q.list().length,1);
 q.list()[0].done=true;q.clear();assert.equal(q.list().length,0);
 for(let i=0;i<10;i++){q.update(alertEvent,i);q.update(quiet,i)}
-assert.equal(q.list().length,8);assert.equal(q.list()[0].stamp,9);
+assert.equal(q.list().length,10);assert.equal(q.list()[0].stamp,9);
 q.update({tier:1,flags:[],people:[{label:'Guest 1',id:'SECRET',risk:'Caution',reason:'2 renames'}]},11);
 assert(!JSON.stringify(q.list()).includes('SECRET'));
+for(let i=0;i<260;i++){q.update(quiet,i);q.update(alertEvent,i)}
+assert.equal(q.list().length,250);assert.equal(q.log().length,250);assert(q.dropped()>0);
 console.log('PASS alert retention, deduplication, review, limit and privacy');

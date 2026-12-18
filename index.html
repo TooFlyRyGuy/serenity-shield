@@ -3,7 +3,7 @@
 <title>Serenity Shield | Host dashboard</title><link rel="stylesheet" href="style.css">
 <script defer src="https://appssdk.zoom.us/sdk.js"></script><script defer src="check.js"></script><link rel="icon" href="/dove.png"></head>
 <body><main><header><img src="/dove.png" width="40" height="40" alt="">Serenity Shield</header>
-<section id="control"><small>DEVELOPMENT / 15</small><h1 id="state" role="status">Checking Zoom…</h1>
+<section id="control"><small>DEVELOPMENT / 16</small><h1 id="state" role="status">Checking Zoom…</h1>
 <p id="note">Waiting for a meeting.</p><button id="action" disabled>Connecting…</button>
 <div id="host" hidden>
 <div class="emergency"><button id="drill" disabled>Emergency lockdown</button><p id="result" role="status">Ready — no meeting controls changed.</p>
@@ -11,7 +11,8 @@
 <p>Open <strong>Host tools</strong> in the Zoom meeting toolbar. Choose <strong>Lock Meeting</strong> to block new arrivals, or <strong>Suspend Participant Activities</strong> for a full interruption. Confirm in Zoom. Restore permissions and unlock entry there when ready.</p></details></div>
 <div hidden id="panel">
 <div id="alertCard"><div id="overview"><h2 id="level"></h2><p id="alert" role="status"></p></div><div id="alertActions" class="alertActions" hidden><button id="jump" hidden>Review alerts</button><button id="clearAll" hidden aria-label="Clear all alerts, keep incident log">Clear all</button></div>
-<details id="review" hidden><summary id="summary">Alert review</summary><p>Review activity in Zoom before acting. Marking an alert reviewed only changes this list.</p><ol id="inbox"></ol><button id="clearDone">Clear reviewed</button></details></div>
+<p id="containmentProgress" role="status" hidden></p><button id="resumeContainment" hidden title="Only resume after checking that the previous Zoom confirmation is closed">Resume queue after checking Zoom</button>
+<details id="review" hidden><summary id="summary">Alert review</summary><p>Confirm waiting-room requests in Zoom. Reviewing or clearing an alert cancels its queued request, not a request already sent to Zoom.</p><ol id="inbox"></ol><button id="clearDone">Clear reviewed</button></details></div>
 <div id="roomCard" aria-label="Room activity"><h2>Room activity</h2><div class="grid"><div><b id="count">-</b>In room</div><div><b id="joins">0</b>Joined</div><div><b id="leaves">0</b>Left</div><div><b id="names">0</b>Renamed</div></div><div id="signals"></div></div>
 <section id="chat" aria-label="ChatGuard"><div class="chatHead"><h2>Public chat</h2><strong id="chatState" role="status">Off</strong></div>
 <button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p>

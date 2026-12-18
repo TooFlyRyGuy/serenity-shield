@@ -35,3 +35,8 @@ body{margin:0;color:var(--text);background:var(--bg);font:14px/1.42 system-ui,-a
  #host{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-areas:"emergency alerts room" "chat recent settings" "log log log"}
  #host:has(#panel[hidden]){grid-template-areas:"emergency settings settings" "log log log"}
 }
+
+/* Show queue progress only during containment; keep the narrow review list usable. */
+#containmentProgress{border-left:3px solid #ffce60;background:#433619;color:#ffe7a6;padding:8px 9px;border-radius:6px;font-size:12px;font-weight:600;overflow-wrap:anywhere}
+#resumeContainment{background:#23464d;color:#eaf9f7;border-color:#42696a;min-height:36px;padding:7px;font-size:12px;margin-bottom:6px}
+@media(max-width:719px){#inbox{max-height:55vh;overflow:auto;overscroll-behavior:contain}}
