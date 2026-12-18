@@ -1,16 +1,22 @@
 const thresholds={high:2,normal:3,low:4};
-const windowMs=5000;
+const windowMs=7000;
 function detector(key,report,mode='normal') {
- const seen=new Map(),groups=new Map(),aliases=new Map();
+ const seen=new Map(),groups=new Map(),aliases=new Map(),sequences=new Map(),departures=new Map();
  let serial=0, threshold=thresholds[mode]||3, since=-Infinity;
  function setMode(next,now=Date.now()){
   if(!Object.hasOwn(thresholds,next)||next===mode)return;
-  mode=next;threshold=thresholds[next];groups.clear();since=now;
+  mode=next;threshold=thresholds[next];groups.clear();sequences.clear();since=now;
+ }
+ function depart(user,at=Date.now()){
+  const who=key('sender'+user);departures.set(who,at);sequences.delete(who);
+  for(const fingerprint of groups.keys())if(fingerprint.startsWith(who+':'))groups.delete(fingerprint);
  }
  function purge(now){
+  for(const [id,t] of departures)if(now-t>60000)departures.delete(id);
   for(const [id,t] of seen)if(now-t>60000)seen.delete(id);
   for(const [id,g] of groups)if(now-g.last>15000)groups.delete(id);
   for(const [id,a] of aliases)if(now-a.last>60000)aliases.delete(id);
+  for(const [id,g] of sequences)if(now-g.last>15000)sequences.delete(id);
  }
  function accept(packet,now=Date.now()){
   const c=packet?.content,t=c?.timestamp,id=c?.message_id,user=c?.sender?.user_id;
@@ -24,7 +30,10 @@ function detector(key,report,mode='normal') {
   if(seen.size>=5000)return 'capacity';
   seen.set(mid,now);
   if(t<since)return 'accepted'; // Do not combine posts across a settings change.
-  const who=key('sender'+user), fingerprint=key(user+'|'+c.data);
+  const who=key('sender'+user), normalized=c.data.normalize('NFC').toLowerCase().trim().replace(/\s+/gu,' '), fingerprint=who+':'+key(user+'|'+normalized);
+  if(t<=(departures.get(who)??-Infinity))return 'ignored';
+  const seq=sequences.get(who)||{posts:[],last:now,until:-1};
+  seq.last=now;seq.posts=seq.posts.filter(p=>p.t>=now-15000);seq.posts.push({t,fingerprint});seq.posts.sort((a,b)=>a.t-b.t);seq.posts=seq.posts.slice(-12);sequences.set(who,seq);
   const g=groups.get(fingerprint)||{times:[],until:-1};
   g.last=now;groups.set(fingerprint,g);
   g.times=g.times.filter(x=>x>=now-15000);
@@ -40,9 +49,18 @@ function detector(key,report,mode='normal') {
    report({label:a.label,at:end,span,repetitions:threshold,delay:Math.max(0,now-end)}, {user, text:c.data});
    return 'alert';
   }
+  // Two distinct alternating phrases from ONE sender, not general similarity.
+  // Lower sensitivity requires three cycles. This is a review-only pattern.
+  const n=mode==='low'?6:4, tail=seq.posts.slice(-n);
+  if(tail.length===n&&tail[0].fingerprint!==tail[1].fingerprint&&tail.every((p,i)=>p.fingerprint===tail[i%2].fingerprint)&&tail[n-1].t-tail[0].t<=windowMs&&tail[n-1].t>seq.until){
+   seq.until=tail[n-1].t+windowMs;
+   const a=aliases.get(who)||{label:'Guest '+(++serial)};a.last=now;aliases.set(who,a);
+   report({label:a.label,at:tail[n-1].t,span:tail[n-1].t-tail[0].t,repetitions:n,pattern:'alternating',delay:Math.max(0,now-tail[n-1].t)}, {user,text:c.data});
+   return 'alert';
+  }
   return 'accepted';
  }
- return {accept,purge,setMode};
+ return {accept,purge,setMode,depart};
 }
 
 export default detector;
