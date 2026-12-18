@@ -69,6 +69,7 @@ const b=socket(sockets[2]);assert.equal(sockets[2].sent[0].meeting_uuid,'room/B/
 assert.equal(rooms.size,3); // unauthenticated webhook for unarmed room creates no media
 const uuid='00000000-0000-4000-8000-000000000001',uuid2='00000000-0000-4000-8000-000000000002';
 const identity=(...participants)=>({msg_type:6,event:{event_code:4,media_type:16,timestamp:Date.now(),participants}});
+const otherMediaIdentity=(mediaType,...participants)=>({msg_type:6,event:{event_code:4,media_type:mediaType,timestamp:Date.now(),participants}});
 sockets[0].push(identity({user_id:1,participant_uuid:uuid,user_name:'before rename'}));
 sockets[2].push(identity({user_id:1,participant_uuid:uuid2,user_name:'other room'}));
 const t=Date.now();for(const i of [0,1,1,2,3])a.push(message(i,t-(3-i)*2500,i?1:2));
@@ -104,10 +105,22 @@ media.push(identity({user_id:1,participant_uuid:uuid}));for(const i of [20,21])m
 assert.equal((await status(noMap)).mode,'high');assert.equal((await status(noMap)).alerts[0].repetitions,2);
 let early=(await status(noMap)).alerts[0];assert.equal(early.targetUUID,undefined);assert.equal(early.mapping,'pending');assert.equal(early.senderId,1);
 assert.equal((await status(noMap)).diagnostics.identityEvents,0);
-signal.push(identity({user_id:1,participant_uuid:uuid}));let late=(await status(noMap)).alerts[0];assert.equal(late.id,early.id);assert.equal(late.targetUUID,uuid);assert.equal(late.mapping,'verified');assert.equal((await status(noMap)).diagnostics.chatIdentityEvents,1);
+// Regression: real test returned one V2 identity event, none chat-tagged, one rejection.
+signal.push(otherMediaIdentity(1,{user_id:1,participant_uuid:uuid}));let late=(await status(noMap)).alerts[0];assert.equal(late.id,early.id);assert.equal(late.targetUUID,uuid);assert.equal(late.mapping,'verified');assert.equal((await status(noMap)).diagnostics.chatIdentityEvents,0);assert.equal((await status(noMap)).diagnostics.identityMedia,1);assert.equal((await status(noMap)).diagnostics.mappings,1);assert.equal((await status(noMap)).diagnostics.rejected,0);
 signal.push({msg_type:6,event:{event_code:1002,timestamp:Date.now(),participants:[{user_id:1}]}});assert.equal((await status(noMap)).alerts[0].targetUUID,undefined);assert.equal((await status(noMap)).alerts[0].mapping,'conflict');
 assert.equal((await status({...noMap,mode:'low'})).mode,'low');
 await session('stop',noMap);
+const generic={room:'room/generic',user:'hostA',id:'7'.repeat(32)};
+assert.equal((await session('arm',generic)).status,200);
+await event('started',{room:generic.room,stream:'generic'});
+const genericSignal=sockets.at(-1),genericMedia=socket(genericSignal);
+genericSignal.push(otherMediaIdentity(undefined,{user_id:1,participant_uuid:'invalid'}));
+assert.equal((await status(generic)).diagnostics.rejected,1);
+genericSignal.push(otherMediaIdentity(undefined,{user_id:1,participant_uuid:uuid}));
+for(const i of [80,81,82])genericMedia.push(message(i));
+assert.equal((await status(generic)).alerts[0].targetUUID,uuid);
+assert.equal((await status(generic)).diagnostics.identityMedia,0);
+await session('stop',generic);
 const v1={room:'v1',user:'hostA',id:'2'.repeat(32)};
 assert.equal((await session('arm',v1)).status,200);await event('started',{room:'v1',stream:'s5'});
 const sig1=sockets.at(-1);sig1.dispatchEvent(new Event('open'));sig1.push({msg_type:2,protocol_version:1,status_code:0,media_server:{server_urls:{chat:'wss://test.zoom.us'}}});
@@ -117,5 +130,5 @@ const cap={room:'cap',user:'hostA',id:'d'.repeat(32)};
 assert.equal((await session('arm',cap)).status,200);
 const capRoom=[...rooms.values()].find(r=>r.lease?.session===cap.id);capRoom.lease.absolute=Date.now()-1;
 assert.equal((await session('status',cap)).status,410);
-console.log('PASS five-second thresholds (2/3/4), live sensitivity reset, late identity arrival, departed sender invalidation, negotiated V1 refusal, V2 authenticated signaling UUID mapping, conflict refusal and evidence opt-in; signed webhook + original-host binding; authenticated arm/status/stop; independent rooms and streams; foreign users/session rejection; stale/replay rejection; public-only repeat detection; explicit stop, idle/absolute expiry and cleanup.');
+console.log('PASS cross-media V2 identity regression, malformed UUID refusal, five-second thresholds (2/3/4), live sensitivity reset, late identity arrival, departed sender invalidation, negotiated V1 refusal, V2 authenticated signaling UUID mapping, conflict refusal and evidence opt-in; signed webhook + original-host binding; authenticated arm/status/stop; independent rooms and streams; foreign users/session rejection; stale/replay rejection; public-only repeat detection; explicit stop, idle/absolute expiry and cleanup.');
 }finally{for(const room of rooms.values())room.closeLease('done')}

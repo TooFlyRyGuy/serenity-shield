@@ -86,7 +86,7 @@ export class Room {
    if(match&&ctx.mappingTimes.get(entry.uid)<=a.at+5000)return {...out,mapping:'verified',targetUUID:match};
    return {...out,mapping:'pending'};
   });
-  const diagnostics=ctx?{protocol:ctx.version,reportedProtocol:ctx.reportedProtocol,identityEvents:ctx.identityEvents,chatIdentityEvents:ctx.chatIdentityEvents,mappings:ctx.participants.size,rejected:ctx.rejected,conflicts:ctx.ambiguous.size}:undefined;
+  const diagnostics=ctx?{protocol:ctx.version,reportedProtocol:ctx.reportedProtocol,identityEvents:ctx.identityEvents,chatIdentityEvents:ctx.chatIdentityEvents,identityMedia:ctx.identityMedia,mappings:ctx.participants.size,rejected:ctx.rejected,conflicts:ctx.ambiguous.size}:undefined;
   return Response.json({state:this.state,count:this.count,alerts,full:this.full,diagnostics,mode:this.lease?.mode||'normal'},{headers:{'Cache-Control':'no-store'}})
  }
  async fetch(req){
@@ -128,7 +128,7 @@ export class Room {
   if(this.used.size>=1024)return reply(429);
   let url;try{url=endpoint(urls)}catch{return reply(400)}
   this.used.set(id,Date.now()+REPLAY_MS);
-  const ctx=this.active={id,url,room,sockets:[],tries:0,generation:0,version:2,reportedProtocol:0,identityEvents:0,chatIdentityEvents:0,rejected:0,participants:new Map(),mappingTimes:new Map(),ambiguous:new Set(),departed:new Set(),alertUsers:new Map()};
+  const ctx=this.active={id,url,room,sockets:[],tries:0,generation:0,version:2,reportedProtocol:0,identityEvents:0,chatIdentityEvents:0,identityMedia:0,rejected:0,participants:new Map(),mappingTimes:new Map(),ambiguous:new Set(),departed:new Set(),alertUsers:new Map()};
   const salt=randomBytes(32);
   ctx.scan=detector(v=>mac(salt,v),(a,match)=>{
    // V2 signaling is the sole authoritative sender -> SDK participant UUID source.
@@ -192,12 +192,16 @@ export class Room {
      }
      if(!signal&&ready&&ctx.version===2&&m.msg_type===6&&m.event?.event_code===4){
       ctx.identityEvents=Math.min(9999,ctx.identityEvents+1);
-      if(m.event.media_type!==16){ctx.rejected=Math.min(9999,ctx.rejected+1);return}
-      ctx.chatIdentityEvents=Math.min(9999,ctx.chatIdentityEvents+1);
+      // The V2 universal participant-user-info event identifies meeting
+      // participants regardless of the media category that prompted it.
+      // Trust its authenticated signaling identity fields, not the media tag.
+      // We still subscribe to CHAT only; no audio/video/transcript is consumed.
+      ctx.identityMedia=Number.isSafeInteger(m.event.media_type)&&m.event.media_type>=0&&m.event.media_type<=9999?m.event.media_type:0;
+      if(m.event.media_type===16)ctx.chatIdentityEvents=Math.min(9999,ctx.chatIdentityEvents+1);
       if(!Number.isSafeInteger(m.event.timestamp)||m.event.timestamp<this.lease.armedAt-2000||m.event.timestamp>Date.now()+10000||!Array.isArray(m.event.participants)){
        ctx.rejected=Math.min(9999,ctx.rejected+1);return;
       }
-      // Accept only chat participant-info events from authenticated signaling.
+      // Accept only participant-user-info events from authenticated V2 signaling.
       for(const p of m.event.participants.slice(0,1000)){
        if(!userId(p?.user_id)||!uuidId(p.participant_uuid)){ctx.rejected=Math.min(9999,ctx.rejected+1);continue}
        const uid=p.user_id, uuid=p.participant_uuid.toLowerCase(), prior=ctx.participants.get(uid);
