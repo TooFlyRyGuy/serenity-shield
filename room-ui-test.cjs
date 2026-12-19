@@ -41,7 +41,7 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
   assert.equal(url,'/api/chatguard');assert.equal(opts.headers['x-zoom-context'],'zoom-signed-context');
   const action=opts.headers['x-chatguard-action'],session=opts.headers['x-chatguard-session'];assert.match(session,/^[a-f0-9]{32}$/);
   (['lock','unlock','standalone-lock','standalone-unlock'].includes(action)?lockCalls:calls).push({action,session,evidence:opts.headers['x-chatguard-evidence'],mode:opts.headers['x-chatguard-mode'],audio:opts.headers['x-audioguard'],operation:opts.headers['x-shield-operation']});if(action==='arm'&&delayArm)await new Promise(r=>deferred.arm=r);
-  return {ok:true,status:200,json:async()=>({state:action==='arm'?'Room authorized / waiting for stream':action==='stop'?'Stopped / cleared':'Public chat connected',count:action==='status'?1:0,alerts:['status','lead-status','claim'].includes(action)?alerts:[],full:action==='status'&&full,audioState:action==='status'?audioState:'waiting',audioAlerts:action==='status'?audioAlerts:[],leader:assigned||leadState!=='cohost',leadState:assigned?'cohost':leadState,operationPending:false,mode:'normal',evidenceEnabled:true})}
+  return {ok:true,status:200,json:async()=>({state:action==='arm'?'Room authorized / waiting for stream':action==='stop'?'Stopped / cleared':'Public chat connected',count:action==='status'?1:0,alerts:['status','lead-status','claim'].includes(action)?alerts:[],full:action==='status'&&full,audioState:action==='status'?audioState:'waiting',audioAlerts:action==='status'?audioAlerts:[],leader:true,leadState:assigned?'cohost':leadState,operationPending:false,mode:'normal',evidenceEnabled:true})}
  };
  vm.runInNewContext(script,{document:{getElementById:el,createElement:make,createTextNode:v=>({textContent:v}),querySelector:()=>el('version')},window:{zoomSdk:sdk,addEventListener(){},matchMedia,AudioContext:audioMode==='unavailable'?undefined:MockAudio},crypto:crypto.webcrypto,AbortSignal,fetch,Date:Clock,console,Option:function(){},location:{reload(){}},setTimeout(fn,ms){const n=++timerId;timers.set(n,{fn,ms});return n},clearTimeout(id){timers.delete(id)}});
  return {el,calls,lockCalls,sdkCalls,deferred,audioCalls,resize,advance(ms){clockOffset+=ms},runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAssigned(v){assigned=v},setLeadState(v){leadState=v},setAlerts(v){alerts=v},setAudioAlerts(v){audioAlerts=v},setAudioState(v){audioState=v},setMoveError(v){moveError=v},setConfirmMove(v){confirmMove=v},readmit(id){waitingIds.delete(id)},setWaiting(id){waitingIds.add(id)},setName(id,name){names.set(id,name)},setExtraRows(v){extraRows=v},hasTimer(ms){return [...timers.values()].some(t=>t.ms===ms)},resolveMove(id){const pending=pendingMoves.get(id);assert(pending,'no pending move '+id);pendingMoves.delete(id);pending.resolve()},rejectMove(id,code){const pending=pendingMoves.get(id);assert(pending);pendingMoves.delete(id);pending.reject({code})}};
@@ -54,7 +54,7 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  header.el('settingsToggle').onclick();assert.equal(header.el('soundEnabled').checked,false);header.el('settingsClose').onclick();assert.equal(header.el('settings').hidden,true);
  const noHost=harness({role:'attendee'});await flush();assert.equal(noHost.el('settingsToggle').hidden,true);noHost.el('settingsToggle').onclick();assert.equal(noHost.el('settings').hidden,true);
  console.log('PASS header settings and release announcements: hidden by default, mutually exclusive, preference retained, Escape, seen marker and host-only settings');
- const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 25');
+ const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 26');
  assert.equal(host.el('soundEnabled').checked,true);assert.match(host.el('soundStatus').textContent,/starts with monitoring/);assert.deepEqual(host.audioCalls,[]);
  assert.equal(host.el('saveEvidence').checked,true);
  assert.equal(host.el('autoRename').checked,true);
@@ -84,12 +84,13 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  console.log('PASS AudioGuard UI and meeting summary: private-test default on, explicit opt-out and pilot start, alert only, verified source, clear and retention, no replay, export, stop, unavailable scope isolates chat');
  const delegate=await (async()=>{const h=harness({role:'coHost',selfId:other,assigned:true,alerts:[]});await flush();h.el('action').onclick();await flush();h.el('autoSpam').checked=true;h.el('leadInput').value='a'.repeat(32);await h.el('leadJoin').onclick();await flush();return h})();
  assert.deepEqual(delegate.calls.map(x=>x.action),['claim','lead-status']);assert.deepEqual(delegate.sdkCalls,[],'delegate never starts a new RTMS stream');
- assert.match(delegate.el('leadStatus').textContent,/You are Security Lead/);
+ assert.match(delegate.el('leadStatus').textContent,/Shared Protection/);
  delegate.setAlerts([alert]);await delegate.runTick(1500);await flush();
  assert.deepEqual(delegate.sdkCalls,['move:'+target]);assert.deepEqual(delegate.lockCalls.map(x=>x.action),['lock','unlock']);
  delegate.el('leadLeave').onclick();await flush();assert.equal(delegate.calls.at(-1).action,'leave-lead');assert.deepEqual(delegate.sdkCalls,['move:'+target],'delegate must not stop host stream');
- const hostViewer=await runAlert({leadState:'cohost'});assert.deepEqual(hostViewer.sdkCalls,['start']);assert.match(hostViewer.el('leadStatus').textContent,/assigned co-host/);
- console.log('PASS co-host assignment UI: join, shared stream, serialized containment, host viewer and return controls');
+ const hostViewer=await runAlert({leadState:'cohost'});assert.deepEqual(hostViewer.sdkCalls,['start','move:'+target]);assert.match(hostViewer.el('leadStatus').textContent,/Shared Protection/);
+ console.log('PASS co-host assignment UI: join, shared stream, serialized containment, host remains authorized and co-host can leave');
+ const variation=await runAlert({alerts:[{...alert,pattern:'variation'}]});assert.deepEqual(variation.sdkCalls,['start']);assert.match(variation.el('logExport').value,/Similar message variations detected/);
  const faster=await runAlert({alerts:[{...alert,repetitions:2}]});assert.deepEqual(faster.sdkCalls,['start']);assert.match(faster.el('logExport').value,/sensitivity changed/);
  const spam=await runAlert({});assert.equal(spam.calls[0].evidence,'1');assert.deepEqual(spam.sdkCalls,['start','move:'+target]);assert.equal(spam.el('clearAll').hidden,false);assert.equal(spam.el('level').textContent,'Caution');assert.match(spam.el('alert').textContent,/public chat alert needs review/);
  assert.equal(spam.el('liveCount').textContent,2);assert.equal(spam.el('alertCount').textContent,1);assert.equal(spam.el('containedCount').textContent,1);
@@ -294,5 +295,5 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  console.log('PASS manual selection retained through identity expiry and pilot stop; SDK error code and actual confirmation tested.');
  console.log('PASS chat Caution survives roster polling and clears after review; blocked automation visibly explained.');
  console.log('PASS late mapping with no duplicate alert, cleared/disabled/expired/V1 refusal; automatic spam containment, renamed unique UUID, host/cohost/unknown rejection, partial coverage refusal, preference, evidence opt-in, archive and log across stop, replay refusal');
- console.log('PASS Development 25 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, unassigned co-host direct stream refusal, late arm canceled without SDK start.');
+ console.log('PASS Development 26 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, unassigned co-host direct stream refusal, late arm canceled without SDK start.');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -191,7 +191,7 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('[data-build]').textContent='DEVELOPMENT / 25';
+  document.querySelector('[data-build]').textContent='DEVELOPMENT / 26';
   // Independent vertical stacks: opening an alert/log never delays the next
   // card in the neighboring column. Reparent the same nodes (not copies) at
   // breakpoints, keeping compact focus order and existing disclosure state.
@@ -226,7 +226,7 @@ else {
   }
   // Header panels share the same live settings nodes; no duplicate controls.
   const headerPanels=[['settingsToggle','settings','settingsClose'],['announcementToggle','announcements','announcementClose']];
-  const announcementVersion='25',announcementKey='serenity-shield-announcement-seen';
+  const announcementVersion='26',announcementKey='serenity-shield-announcement-seen';
   let releaseSeen=false;
   try{releaseSeen=window.localStorage?.getItem(announcementKey)===announcementVersion;}catch{}
   function updateAnnouncementDot(){
@@ -263,7 +263,7 @@ else {
   const levels=['Normal','Caution','Warning','Critical'];
   let containmentRoster=[], containmentHost='', containmentBusy=false;
   let privatePilotConnected=false;
-  let currentRole='',leadAuthorized=false,sharedLead=false,leadState='host',leadParticipant=null,leadOperationPending=false,leadInvite='',leadNotice='';
+  let currentRole='',leadAuthorized=false,sharedLead=false,leadState='host',leadParticipant=null,monitorParticipants=[],monitorCount=0,sharedResults=new Map(),leadOperationPending=false,leadInvite='',leadNotice='';
   const canOperate=()=>allowed(currentRole)&&(chatEnabled?leadAuthorized:originalHostRole(currentRole)&&!sharedLead);
   // One lane for every host-requested waiting-room action, across both detectors.
   let containmentJobs=[], containmentActiveJob=null, containmentPaused=false;
@@ -362,8 +362,8 @@ else {
       :(saveEvidence.checked?'Saves flagged public chat only. Notify participants and obtain consent before starting; opt out in Settings.':'Flagged chat text will not be saved.'));
   }
   saveEvidence.onchange=evidenceNotice;
-  const autoActive=()=>canOperate()&&autoRename.checked&&!autoRename.disabled&&privatePilotConnected&&chatEnabled;
-  const spamActive=()=>canOperate()&&autoSpam.checked&&!autoSpam.disabled&&privatePilotConnected&&chatEnabled;
+  const autoActive=()=>canOperate()&&autoRename.checked&&privatePilotConnected&&chatEnabled;
+  const spamActive=()=>canOperate()&&autoSpam.checked&&privatePilotConnected&&chatEnabled;
   const automaticActive=item=>item.automatic==='spam'?spamActive():autoActive();
   const isAttendee=p=>/^(attendee|participant)$/i.test(p?.role||'')&&typeof p.participantUUID==='string'&&p.participantUUID.length>0&&typeof p.screenName==='string'&&p.screenName.trim().length>0;
   function candidates(rows,host){
@@ -441,6 +441,7 @@ else {
     finally{
       if(job.lock&&!containmentPaused)await unlockJob(job);
       job.state='finished';containmentBusy=false;containmentActiveJob=null;
+      if(job.retry){job.retry=false;job.state='queued';containmentJobs.unshift(job);renderQueue();setTimeout(()=>void drainContainment(),1500);return;}
       renderQueue();if(!containmentPaused&&containmentJobs.length)void drainContainment();
     }
   }
@@ -472,11 +473,13 @@ else {
       {
         stage='Security Lead authorization';
         const operation=newChatSession(),standalone=!chatEnabled,session=chatSession||newChatSession();
-        await roomRequest(standalone?'standalone-lock':'lock',session,{'x-shield-operation':operation});
+        await roomRequest(standalone?'standalone-lock':'lock',session,{'x-shield-operation':operation,...(!standalone&&item.automatic==='spam'&&/^[a-f0-9]{32}$/.test(item.receiverAlertId)?{'x-shield-alert':item.receiverAlertId}:{})});
         job.lock={session,operation,standalone};
         // Recheck native role AFTER the server reserves the single action lane.
         const liveUser=await limit(sdk.getUserContext());
-        if(!active()||!roleOK(liveUser.role)||liveUser.participantUUID!==expectedHost)throw Error('Security Lead or Zoom role changed');
+        if(!active()||!roleOK(liveUser.role)||liveUser.participantUUID!==expectedHost)throw Error('Monitor or Zoom role changed');
+        const latest=await limit(sdk.getMeetingParticipants());const waiting=await limit(sdk.getWaitingRoomParticipants());
+        if(!active()||!candidates(latest.participants,liveUser.participantUUID).some(p=>containmentKey(p.participantUUID)===job.key)||!Array.isArray(waiting.participants)||waiting.participants.some(p=>containmentKey(p.participantUUID)===job.key)){setStatus('No additional request: attendee is no longer eligible or is already in the waiting room.',false,'cancelled');return;}
       }
       stage='waiting-room move';job.state='awaiting';job.submittedAt=Date.now();
       if(job.historyRecord)job.historyRecord.participant=live.screenName;
@@ -493,6 +496,10 @@ else {
       if(!verified){containmentPaused=true;pausedJob=job;}
       setStatus((verified?'Contained: '+live.screenName+' was confirmed in the waiting room.':'Move requested for '+live.screenName+'; waiting-room membership not yet confirmed. Verify in Zoom before resuming the queue.')+(manual||job.items.size>1||item.automatic==='spam'?' Existing messages were not deleted.':''),verified,verified?'confirmed':'unverified');
     }catch(error){
+      if(stage==='Security Lead authorization'&&error?.status===423&&active()&&Date.now()-item.created<15000){
+        job.retry=true;setStatus('Another monitor is processing a request. Waiting for the shared action lane.',false,'queued');return;
+      }
+      if(stage==='Security Lead authorization'&&error?.status===409){setStatus('Another monitor already reserved this alert. Check shared status before acting.',false,'cancelled');return;}
       const code=String(error?.code??'');
       const detail=/^\d{5}$/.test(code)?' Zoom error '+code+'.':'';
       const hint={10237:' Participant is already in the waiting room.',10239:' Hosts and co-hosts cannot be moved.',10240:' Waiting room is not supported for this meeting.'}[code]||'';
@@ -502,7 +509,7 @@ else {
   }
   async function unlockJob(job){
     if(!job?.lock)return;
-    try{await roomRequest(job.lock.standalone?'standalone-unlock':'unlock',job.lock.session,{'x-shield-operation':job.lock.operation});job.lock=null;}catch{leadAuthorized=false;write('leadStatus','Action lane not released — check Zoom and reconnect before continuing.');}
+    try{await roomRequest(job.lock.standalone?'standalone-unlock':'unlock',job.lock.session,{'x-shield-operation':job.lock.operation,...(!job.lock.standalone?{'x-shield-result':job.contained?'confirmed':job.submittedAt?'uncertain':'failed'}:{})});job.lock=null;}catch{leadAuthorized=false;write('leadStatus','Action lane not released — check Zoom and reconnect before continuing.');}
   }
   async function verifyPaused(){
     const job=pausedJob;
@@ -745,10 +752,17 @@ let audioOptIn=false,audioSeen=new Map();
 function audioStatus(state){
  const states={off:'Off',waiting:'Waiting for audio authorization',connecting:'Connecting audio',connected:'Audio connected — waiting for samples',active:'Level monitoring active',unavailable:'Audio unavailable — check Zoom scope or connection',interrupted:'Audio interrupted'};
  write('audioState',audioOptIn?(states[state]||'Audio receiver unavailable'):'Off');
+ if(state!=='active'){el('audioDiagnostics').hidden=true;el('audioMeter').value=0;}
 }
 function showAudio(data){
  if(!audioOptIn)return audioStatus('off');
  audioStatus(data.audioState);
+ const m=data.audioMetrics;
+ if(data.audioState==='active'&&m&&Number.isInteger(m.peakDb)&&Number.isInteger(m.thresholdDb)){
+  el('audioDiagnostics').hidden=false;el('audioMeter').value=m.levelDb===null?0:Math.max(0,96+m.levelDb);
+  write('audioLevel',m.levelDb===null?'No recent samples':m.levelDb+' dBFS');
+  write('audioMetrics','Peak '+m.peakDb+' dBFS · Threshold '+m.thresholdDb+' dBFS · Above threshold '+(m.aboveMs/1000).toFixed(1)+' / '+(m.requiredMs/1000).toFixed(1)+'s · '+m.samples+' samples');
+ }else el('audioDiagnostics').hidden=true;
  if(!Array.isArray(data.audioAlerts))return;
  for(const a of data.audioAlerts){
   if(typeof a?.id!=='string'||! /^[a-f0-9]{32}$/.test(a.id)||!Number.isSafeInteger(a.at)||Date.now()-a.at>15000||a.at>Date.now()+2000||!Number.isSafeInteger(a.duration)||a.duration<1000||a.duration>30000||!Number.isSafeInteger(a.levelDb)||a.levelDb<-96||a.levelDb>0||!['microphone','shared'].includes(a.source))continue;
@@ -768,16 +782,18 @@ async function roomRequest(action,session,headers={}){
  if(!session)throw Error('No shared session');
  const {context}=await limit(sdk.getAppContext());if(!context)throw Error('No signed Zoom context');
  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-action':action,'x-chatguard-session':session,...headers},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
- if(!r.ok)throw Error('Receiver rejected '+action+' ('+r.status+')');
+ if(!r.ok)throw Object.assign(Error('Receiver rejected '+action+' ('+r.status+')'),{status:r.status});
  return r.json();
 }
 function updateLead(data){
- leadAuthorized=data.leader===true;leadState=data.leadState||'host';leadParticipant=participantUuid(data.leadParticipant)?data.leadParticipant:null;
+ leadAuthorized=data.leader===true;leadState=data.leadState||'host';
+ monitorParticipants=Array.isArray(data.monitorParticipants)?data.monitorParticipants.filter(participantUuid):[];
+ monitorCount=Number.isSafeInteger(data.monitorCount)?data.monitorCount:1+monitorParticipants.length;
+ sharedResults=new Map((data.sharedResults||[]).map(x=>[x.alert,x.result]));
+ if(sharedLead){if(typeof data.autoSpam==='boolean')autoSpam.checked=data.autoSpam;if(typeof data.autoRename==='boolean')autoRename.checked=data.autoRename;autoSpam.disabled=true;autoRename.disabled=true;}
+ const resultRows=(data.sharedResults||[]).slice().reverse().map(r=>{const li=document.createElement('li');const name=r.participant?containmentRoster.find(p=>containmentKey(p.participantUUID)===containmentKey(r.participant))?.screenName:null;li.textContent=(Number.isSafeInteger(r.at)?new Date(r.at).toLocaleTimeString()+' · ':'')+(name||(r.role==='host'?'Host':'Co-host'))+' · '+(r.result==='confirmed'?'Waiting-room move confirmed':r.result==='failed'?'Request failed — review in Zoom':'Reserved or unverified — check Zoom');return li;});
+ el('sharedHistory').replaceChildren(...resultRows);el('sharedHistoryPanel').hidden=!resultRows.length;
  leadOperationPending=data.operationPending===true;
- if(data.leadNotice==='disconnected'&&leadNotice!=='disconnected')write('leadInstruction','The assigned co-host disconnected. Security Lead returned to you.');
- if(data.leadNotice==='returned'&&leadNotice!=='returned')write('leadInstruction','The co-host returned Security Lead to you.');
- leadNotice=data.leadNotice||'';
- if(leadState==='host')leadInvite='';
  renderLead();
 }
 function renderLead(){
@@ -786,17 +802,18 @@ function renderLead(){
  el('leadHostControls').hidden=!host;
  el('leadJoinControls').hidden=host||sharedLead;
  el('leadLeave').hidden=!sharedLead;
- el('leadInvite').disabled=!host||!privatePilotConnected||!leadAuthorized||leadOperationPending||containmentBusy||containmentPaused||leadState==='cohost'||leadState==='disconnected';
+ el('leadInvite').disabled=!host||!privatePilotConnected||!leadAuthorized||leadOperationPending||containmentBusy||containmentPaused;
  el('leadReclaim').disabled=!host||!chatEnabled||leadState==='host'||leadOperationPending||containmentBusy;
- const chosen=containmentRoster.find(p=>containmentKey(p.participantUUID)===containmentKey(leadParticipant));
- write('leadStatus',sharedLead?(leadAuthorized?'You are Security Lead — shared public chat and containment.':'Assignment no longer authorized.') : host?(leadState==='cohost'?'Security Lead: '+(chosen?.screenName||'assigned co-host')+' — you can review alerts and use Emergency lockdown.':leadState==='disconnected'?'Assigned lead disconnected. Check Zoom before reclaiming controls.':leadState==='invited'?'Invitation pending — you remain Security Lead until accepted.':'Security Lead: you (host).'):'Co-host viewer — ask the host to assign you Security Lead.');
- write('leadCode',leadInvite?'Private assignment code: '+leadInvite:'');
+ const names=monitorParticipants.map(uuid=>containmentRoster.find(p=>containmentKey(p.participantUUID)===containmentKey(uuid))?.screenName).filter(Boolean);
+ write('leadStatus',sharedLead?(leadAuthorized?'Shared Protection — '+monitorCount+' authorized monitors':'Shared access no longer authorized.'):host?'Shared Protection — '+(chatEnabled?monitorCount+' authorized monitors':'start public chat monitoring'):'Co-host — request a private monitoring code from the host.');
+ write('monitorList',names.length?'Authorized co-hosts: '+names.join(', '):'No additional monitors connected.');
+ write('leadCode',leadInvite?'Private monitoring code: '+leadInvite:'');
  el('leadCode').hidden=!leadInvite;
  el('drill').disabled=emergencyBusy||!(host||sharedLead&&leadAuthorized);
  const select=el('leadSelect'),prior=select.value;
  const eligible=containmentRoster.filter(p=>allowed(p.role)&&!originalHostRole(p.role)&&participantUuid(p.participantUUID)&&containmentRoster.filter(q=>containmentKey(q.participantUUID)===containmentKey(p.participantUUID)).length===1);
  select.replaceChildren();select.add(new Option('Select a co-host…',''));
- for(const p of eligible)select.add(new Option(p.screenName,p.participantUUID));
+ for(const p of eligible)if(!monitorParticipants.some(id=>containmentKey(id)===containmentKey(p.participantUUID)))select.add(new Option(p.screenName,p.participantUUID));
  if(eligible.some(p=>p.participantUUID===prior))select.value=prior;
 }
 el('leadInvite').onclick=async()=>{
@@ -810,8 +827,8 @@ el('leadInvite').onclick=async()=>{
 el('leadReclaim').onclick=async()=>{
  try{
   if(!originalHostRole((await limit(sdk.getUserContext())).role)||containmentBusy)throw Error();
-  updateLead(await roomRequest('reclaim',chatSession));write('leadInstruction','You are Security Lead again.');
- }catch{write('leadInstruction','Cannot reclaim while a Zoom action is pending. Verify the last request in Zoom; use native emergency controls if necessary.');}
+  updateLead(await roomRequest('reclaim',chatSession));write('leadInstruction','Shared access revoked for all co-hosts. The host remains active.');
+ }catch{write('leadInstruction','Cannot revoke shared access while a Zoom action is pending. Verify the last request in Zoom; use native emergency controls if necessary.');}
 };
 el('leadJoin').onclick=async()=>{
  if(!running||chatEnabled||originalHostRole(currentRole))return;
@@ -825,7 +842,7 @@ el('leadJoin').onclick=async()=>{
   sharedLead=true;chatSession=session;chatSessionRequested=true;chatEnabled=true;rtmsAttempted=true;chatEvidenceEnabled=data.evidenceEnabled===true;audioOptIn=data.audioEnabled===true;
   updateLead(data);el('leadInput').value='';el('chatTest').disabled=true;saveEvidence.disabled=true;audioEnabled.disabled=true;el('mode').disabled=true;if(['high','normal','low'].includes(data.mode))el('mode').value=data.mode;rules();
   // Never auto-contain an alert from before the new operator accepted.
-  for(const a of data.alerts||[]){const item=chatReport(a);item.containmentStatus='Earlier alert — review only after assignment transfer.';chatSeen.add(a.id||a.at+'-'+a.label);}renderQueue();
+  for(const a of data.alerts||[]){const item=chatReport(a);item.containmentStatus='Earlier alert — review only after joining shared monitoring.';chatSeen.add(a.id||a.at+'-'+a.label);}renderQueue();
   write('chatToggle','Leave shared monitoring');write('leadJoinNote','');evidenceNotice();void checkChat(epoch);
  }catch{write('leadJoinNote','Assignment failed or expired. Ask the host for a new code.');}
 };
@@ -873,7 +890,7 @@ function clearChat(){
  audioOptIn=false;audioEnabled.disabled=false;audioSeen.clear();audioStatus('off');
  coordination.dropChat();
  const priorSession=chatSession,requested=chatSessionRequested,wasShared=sharedLead;chatSession=null;chatSessionRequested=false;if(priorSession&&requested){if(wasShared)void roomRequest('leave-lead',priorSession).catch(()=>{});else void closeRoomSession(priorSession);}
- sharedLead=false;leadAuthorized=false;leadState='host';leadParticipant=null;leadInvite='';leadOperationPending=false;el('mode').disabled=false;renderLead();
+ sharedLead=false;leadAuthorized=false;leadState='host';leadParticipant=null;monitorParticipants=[];monitorCount=0;sharedResults.clear();el('sharedHistoryPanel').hidden=true;leadInvite='';leadOperationPending=false;el('mode').disabled=false;renderLead();
  for(const item of chatPending.values())if(!item.done&&!item.contained)item.containmentStatus='Public chat pilot stopped before sender identity could be verified.';
  privatePilotConnected=false;autoRename.disabled=false;autoSpam.disabled=false;saveEvidence.disabled=false;chatEvidenceEnabled=false;containmentClaims.clear();evidenceNotice();
  el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
@@ -885,10 +902,10 @@ function clearChat(){
 }
 function chatReport(a,practice=false){
  const tag=practice?'Practice':'ChatGuard';
- const alternating=a.pattern==='alternating'&&[4,6].includes(a.repetitions);
+ const alternating=a.pattern==='alternating'&&[4,6].includes(a.repetitions),variation=a.pattern==='variation'&&[2,3,4].includes(a.repetitions);
  const repetitions=alternating?a.repetitions:[2,3,4].includes(a.repetitions)?a.repetitions:3;
- const message=tag+' / '+a.label+' / '+repetitions+(alternating?' alternating posts':' matching posts')+' in '+a.span+' ms';
- const extra={alertAt:a.at,repetitions,pattern:alternating?'alternating':'repeat',source:practice?'practice':'chat'};
+ const message=tag+' / '+a.label+' / '+repetitions+(alternating?' alternating posts':variation?' similar posts':' matching posts')+' in '+a.span+' ms';
+ const extra={alertAt:a.at,repetitions,pattern:alternating?'alternating':variation?'variation':'repeat',source:practice?'practice':'chat'};
  if(!practice)extra.receiverAlertId=typeof a.id==='string'?a.id:a.at+'-'+a.label;
  if(!practice&&participantUuid(a.targetUUID))extra.targetUUID=a.targetUUID.toLowerCase();
  if(!practice&&chatEvidenceEnabled&&a.evidence&&typeof a.evidence.text==='string'&&a.evidence.text.length<=2048&&a.evidence.repetitions===repetitions)extra.evidence={text:a.evidence.text,truncated:a.evidence.truncated===true,repetitions};
@@ -930,7 +947,7 @@ function numericRosterDiagnostic(rows,senderId){
 }
 function updateChatMapping(item,a){
  if(!freshAlert(item)||!spamActive())return false;
- if(item.pattern==='alternating'){item.containmentStatus='Alternating phrases detected — review in Zoom; automatic containment not requested.';renderQueue();return false;}
+ if(item.pattern==='alternating'||item.pattern==='variation'){item.containmentStatus=(item.pattern==='alternating'?'Alternating phrases':'Similar message variations')+' detected — review in Zoom; automatic containment not requested.';renderQueue();return false;}
  if(item.repetitions!==chatLimit(el('mode').value)||a.span>7000){item.containmentStatus='Automatic containment skipped: sensitivity changed or an older rule produced this alert. Review manually.';renderQueue();return false;}
  if(Date.now()-item.alertAt>15000||!Number.isSafeInteger(item.alertAt)||item.alertAt>Date.now()+2000){
   item.containmentStatus='Automatic containment skipped: alert identity resolution timed out. Select the sender manually.';renderQueue();return false;
@@ -957,7 +974,7 @@ async function checkChat(epoch){
  try{
   const pilotUser=await limit(sdk.getUserContext());
   if(epoch!==chatEpoch)return;
-  if(!allowed(pilotUser.role)||(!sharedLead&&!originalHostRole(pilotUser.role))||(sharedLead&&originalHostRole(pilotUser.role))){clearChat();feedTone('error');write('chatState','Original meeting host required to start chat; co-hosts use a Security Lead assignment.');return;}
+  if(!allowed(pilotUser.role)||(!sharedLead&&!originalHostRole(pilotUser.role))||(sharedLead&&originalHostRole(pilotUser.role))){clearChat();feedTone('error');write('chatState','Original meeting host required to start chat; co-hosts join Shared Protection with a private code.');return;}
   currentRole=pilotUser.role;
   failure='Zoom app context unavailable';
   const {context}=await limit(sdk.getAppContext());
@@ -967,7 +984,7 @@ async function checkChat(epoch){
   const session=chatSession, action=sharedLead?'lead-status':rtmsAttempted?'status':'arm';
   if(!session)throw Error();
   chatSessionRequested=true;
-  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-action':action,'x-chatguard-session':session,'x-chatguard-evidence':chatEvidenceEnabled?'1':'0','x-chatguard-mode':el('mode').value,'x-audioguard':audioOptIn?'1':'0'},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+  const r=await fetch('/api/chatguard',{method:'POST',headers:{'x-zoom-context':context,'x-chatguard-action':action,'x-chatguard-session':session,'x-chatguard-evidence':chatEvidenceEnabled?'1':'0','x-chatguard-mode':el('mode').value,'x-audioguard':audioOptIn?'1':'0',...(!sharedLead?{'x-shield-auto-spam':autoSpam.checked?'1':'0','x-shield-auto-rename':autoRename.checked?'1':'0'}:{})},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
   if(epoch!==chatEpoch){if(action==='arm'&&r.ok)void closeRoomSession(session);return;}
   if(!r.ok){
    clearChat();feedTone('error');write('chatState',({409:'Another session is active in this meeting',410:'Room authorization ended',429:'Room session limit reached',503:'Receiver not configured',401:'Zoom context unavailable',403:'Host or session not authorized'})[r.status]||'Receiver offline');return;
@@ -1002,7 +1019,7 @@ async function checkChat(epoch){
   // Read before individual waiting-room requests can change the roster.
   const observedAt=Date.now();
   if(privatePilotConnected)for(const a of data.alerts){
-    if(a.mapping==='verified'&&a.repetitions===chatLimit(el('mode').value)&&Number.isFinite(a.span)&&a.span>=0&&a.span<=7000&&Number.isSafeInteger(a.at)&&observedAt-a.at<=15000){
+    if(!a.pattern&&a.mapping==='verified'&&a.repetitions===chatLimit(el('mode').value)&&Number.isFinite(a.span)&&a.span>=0&&a.span<=7000&&Number.isSafeInteger(a.at)&&observedAt-a.at<=15000){
       recordCoordination({uuid:a.targetUUID,kind:'chat',at:a.at,id:a.id},observedAt);
     }
   }
@@ -1017,8 +1034,9 @@ async function checkChat(epoch){
    const id=typeof a.id==='string'?a.id:a.at+'-'+a.label;current.add(id);present.add(id);
    if(!chatSeen.has(id)){
     const item=chatReport(a);
-    if(spamActive()){if(updateChatMapping(item,a))chatPending.set(id,item);}
-    else {item.containmentStatus=!canOperate()?'Viewing alert — only the assigned Security Lead can request containment.':!autoSpam.checked?'Automatic containment disabled; select the sender manually.':data.full?'Automatic containment paused: chat stream coverage is incomplete. Review manually.':'Automatic containment unavailable: chat stream is not connected. Review manually.';renderQueue();}
+    if(sharedResults.has(id)){item.containmentStatus='Shared monitor: '+(sharedResults.get(id)==='confirmed'?'waiting-room move confirmed earlier.': 'request reserved or attempted; verify in Zoom.');if(sharedResults.get(id)==='confirmed')item.contained=true;renderQueue();}
+    else if(spamActive()){if(updateChatMapping(item,a))chatPending.set(id,item);}
+    else {item.containmentStatus=!canOperate()?'Viewing alert — join Shared Protection to request containment.':!autoSpam.checked?'Automatic containment disabled; select the sender manually.':data.full?'Automatic containment paused: chat stream coverage is incomplete. Review manually.':'Automatic containment unavailable: chat stream is not connected. Review manually.';renderQueue();}
    }else if(chatPending.has(id)){
     const item=chatPending.get(id);
     if(!spamActive()||!freshAlert(item)||!updateChatMapping(item,a))chatPending.delete(id);
@@ -1027,6 +1045,10 @@ async function checkChat(epoch){
   for(const [id,item] of chatPending)if(!present.has(id)||!spamActive()||!freshAlert(item)){
    if(freshAlert(item)){item.containmentStatus='Automatic containment not attempted: alert or coverage no longer current.';renderQueue()}
    chatPending.delete(id);
+  }
+  for(const item of queue.list()){
+   const result=sharedResults.get(item.receiverAlertId);
+   if(result==='confirmed'&&!item.contained&&!containmentActiveJob?.items.has(item)){item.containmentStatus='Shared monitor confirmed an earlier waiting-room move. Verify current presence in Zoom.';item.contained=true;chatPending.delete(item.receiverAlertId);renderQueue();}
   }
   chatSeen=current;
   evaluateCoordination(observedAt);
@@ -1038,7 +1060,7 @@ el('chatToggle').onclick=()=>{
  if(!running||chatEnabled||rtmsOwned){if(leadOperationPending||sharedLead&&(containmentBusy||containmentPaused)){write('leadInstruction','Complete or verify the current Zoom request before leaving monitoring.');return;}return clearChat();}
  rtmsAttempted=false;rtmsStartTime=0;chatEvidenceEnabled=saveEvidence.checked;saveEvidence.disabled=true;audioOptIn=audioEnabled.checked;audioEnabled.disabled=true;audioStatus('waiting');evidenceNotice();
  try{chatSession=newChatSession()}catch{saveEvidence.disabled=false;chatEvidenceEnabled=false;audioOptIn=false;audioEnabled.disabled=false;audioStatus('off');evidenceNotice();write('chatState','Secure session unavailable');return;}
- write('chatDiag','Identity diagnostics will appear after connecting.');el('chatTest').disabled=true;chatEnabled=true;write('chatState','Authorizing this meeting…');write('chatToggle','Stop public chat pilot');checkChat(++chatEpoch);
+ write('chatDiag','Identity diagnostics will appear after connecting.');el('chatTest').disabled=true;chatEnabled=true;write('chatState','Authorizing this meeting…');write('chatToggle','Stop public chat pilot for everyone');checkChat(++chatEpoch);
 };
 el('chatTest').onclick=()=>{
  if(!running||chatEnabled||rtmsOwned)return;
@@ -1093,9 +1115,8 @@ function reset(title,note,host=false) {
         const {participants}=await limit(sdk.getMeetingParticipants());
         if(token!==generation)return;
         observePresence(participants);containmentRoster=participants; containmentHost=user.participantUUID;void verifyPaused();renderLead();
-        if(originalHostRole(user.role)&&leadParticipant&&leadState==='cohost'&&!participants.some(p=>containmentKey(p.participantUUID)===containmentKey(leadParticipant)&&allowed(p.role)&&!originalHostRole(p.role))){
-          write('leadStatus','Assigned co-host is no longer eligible. Reclaiming when the current action is clear.');
-          if(!leadOperationPending)void roomRequest('reclaim',chatSession).then(updateLead).catch(()=>{});
+        if(originalHostRole(user.role)&&chatEnabled&&!leadOperationPending){
+          for(const uuid of monitorParticipants)if(!participants.some(p=>containmentKey(p.participantUUID)===containmentKey(uuid)&&allowed(p.role)&&!originalHostRole(p.role)))void roomRequest('reclaim',chatSession,{'x-shield-participant':uuid}).then(updateLead).catch(()=>{});
         }
         const {next,...delta}=compare(previous,participants);
         const report=scan(previous,next,Date.now(),el("mode").value); previous=next;
@@ -1129,7 +1150,10 @@ function reset(title,note,host=false) {
    try{await emergencyLockdown({sdk,available,active,limit,report:message=>{if(active())write('result',message)}})}
    finally{emergencyBusy=false;lockdown.disabled=el('host').hidden;if(active())result.textContent+=' · Verify in Zoom. No one was removed.'}
   };
-  window.addEventListener('pagehide',()=>reset('Monitoring off','Reopen to reconnect.'));
+  window.addEventListener('pagehide',()=>{
+    if(chatEnabled&&!sharedLead&&monitorParticipants.length){running=false;generation++;chatEpoch++;clearTimeout(chatTimer);clearTimeout(timer);clearTimeout(rtmsTimer);return;}
+    reset('Monitoring off','Reopen to reconnect.');
+  });
   (async()=>{
     try {
       const config=await limit(sdk.config({version:'0.16',capabilities:['getRunningContext','getUserContext','getMeetingParticipants','getAppContext','getSupportedJsApis','toggleParticipantMediaAudio','toggleParticipantMediaVideo','getWaitingRoomState','setWaitingRoomState','putParticipantToWaitingRoom','getWaitingRoomParticipants','onParticipantChange','startRTMS','stopRTMS','getRTMSStatus']}));
