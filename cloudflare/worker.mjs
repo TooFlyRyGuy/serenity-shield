@@ -32,8 +32,8 @@ export default {async fetch(req,env){
   if(!same(req.headers.get('authorization'),'Bearer '+key))return reply(401);
   if(Number(req.headers.get('content-length'))>4096)return reply(413);
   let s;try{const raw=await req.text();if(raw.length>4096)return reply(413);s=JSON.parse(raw)}catch{return reply(400)}
-  if(!validId(s?.room)||!validId(s.user)||!validSession(s.session)||!actions.includes(s.action)||(s.mode!==undefined&&!validMode(s.mode))||(s.audio!==undefined&&typeof s.audio!=='boolean')||(s.action==='invite'&&(!validSession(s.code)||!uuidId(s.participant)))||(s.action==='claim'&&(!validSession(s.code)||!uuidId(s.participant)))||(['lock','unlock','standalone-lock','standalone-unlock'].includes(s.action)&&!validSession(s.operation)))return reply(400);
-  return room(s.room).fetch('https://internal/session',{method:'POST',body:JSON.stringify({room:s.room,owner:ownerId(key,s.user),session:s.session,action:s.action,evidence:s.evidence===true,audio:s.audio===true,mode:s.mode,code:s.code,participant:s.participant,operation:s.operation})});
+  if((s.autoSpam!==undefined&&typeof s.autoSpam!=='boolean')||(s.autoRename!==undefined&&typeof s.autoRename!=='boolean')||(s.alert!==undefined&&!validSession(s.alert))||(s.result!==undefined&&!['confirmed','uncertain','failed'].includes(s.result))||!validId(s?.room)||!validId(s.user)||!validSession(s.session)||!actions.includes(s.action)||(s.mode!==undefined&&!validMode(s.mode))||(s.audio!==undefined&&typeof s.audio!=='boolean')||(s.action==='invite'&&(!validSession(s.code)||!uuidId(s.participant)))||(s.action==='claim'&&(!validSession(s.code)||!uuidId(s.participant)))||(['lock','unlock','standalone-lock','standalone-unlock'].includes(s.action)&&!validSession(s.operation)))return reply(400);
+  return room(s.room).fetch('https://internal/session',{method:'POST',body:JSON.stringify({room:s.room,owner:ownerId(key,s.user),session:s.session,action:s.action,evidence:s.evidence===true,audio:s.audio===true,mode:s.mode,code:s.code,participant:s.participant,operation:s.operation,alert:s.alert,result:s.result,autoSpam:s.autoSpam,autoRename:s.autoRename})});
  }
  if(path!=='/zoom'||req.method!=='POST')return reply(404);
  const ts=req.headers.get('x-zm-request-timestamp');
@@ -72,12 +72,15 @@ export class Room {
  prune(){const now=Date.now();for(const map of [this.used,this.retired])for(const [k,t] of map)if(t<=now)map.delete(k)}
  // Check before every request and media packet; an absent or expired lease is never useful.
  scheduleExpiry(){clearTimeout(this.expiryTimer);if(this.lease)this.expiryTimer=setTimeout(()=>{if(this.isLive())this.scheduleExpiry()},Math.max(1,Math.min(this.lease.deadline,this.lease.absolute)-Date.now()))}
- leadState(){
-  const d=this.lease?.delegation;
-  if(!d)return 'host';
-  if(d.owner)return Date.now()<d.deadline?'cohost':'disconnected';
-  return Date.now()<d.deadline?'invited':'host';
+ monitors(){
+  const lease=this.lease;if(!lease)return [];
+  const now=Date.now();for(const [key,d] of lease.delegates)if(now>=d.deadline)lease.delegates.delete(key);
+  for(const [key,i] of lease.invites)if(now>=i.deadline)lease.invites.delete(key);
+  for(const [key,r] of lease.results)if(now>=r.expires)lease.results.delete(key);
+  return [...lease.delegates.values()];
  }
+ leadState(){return this.monitors().length?'cohost':this.lease?.invites.size?'invited':'host'}
+ renew(){if(this.lease){this.lease.deadline=Math.min(Date.now()+IDLE_MS,this.lease.absolute);this.scheduleExpiry()}}
  status(leader=true){
   const ctx=this.active,now=Date.now();
   const mapped=a=>{
@@ -96,7 +99,7 @@ export class Room {
   };
   const alerts=this.alerts.map(mapped),audioAlerts=this.audioAlerts.map(mapped);
   const diagnostics=ctx?{protocol:ctx.version,reportedProtocol:ctx.reportedProtocol,identityEvents:ctx.identityEvents,chatIdentityEvents:ctx.chatIdentityEvents,identityMedia:ctx.identityMedia,mappings:ctx.participants.size,rejected:ctx.rejected,conflicts:ctx.ambiguous.size}:undefined;
-  return Response.json({state:this.state,count:this.count,alerts,audioAlerts,audioState:this.audioState,full:this.full,diagnostics,mode:this.lease?.mode||'normal',leader,leadState:this.leadState(),leadParticipant:this.lease?.delegation?.participant,operationPending:!!this.lease?.operation,leadNotice:this.lease?.leadNotice,audioEnabled:this.lease?.audio===true,evidenceEnabled:this.lease?.evidence===true},{headers:{'Cache-Control':'no-store'}})
+  return Response.json({state:this.state,count:this.count,alerts,audioAlerts,audioState:this.audioState,full:this.full,diagnostics,mode:this.lease?.mode||'normal',leader,leadState:this.leadState(),monitorParticipants:this.monitors().map(d=>d.participant),monitorCount:(this.lease&&now-this.lease.ownerSeen<12000?1:0)+this.monitors().length,autoSpam:this.lease?.autoSpam,autoRename:this.lease?.autoRename,audioMetrics:ctx?.audioScan?.metrics(now),sharedResults:[...(this.lease?.results.values()||[])].map(({alert,result,role,participant,at})=>({alert,result,role,participant,at})),operationPending:!!this.lease?.operation,leadNotice:this.lease?.leadNotice,audioEnabled:this.lease?.audio===true,evidenceEnabled:this.lease?.evidence===true},{headers:{'Cache-Control':'no-store'}})
  }
  async fetch(req){
   const path=new URL(req.url).pathname;
@@ -104,7 +107,7 @@ export class Room {
   let data;try{data=await req.json()}catch{return reply(400)}
   this.isLive();this.prune();
   if(path==='/session'){
-   const {action,owner,session,room,evidence,mode,audio,code,participant,operation}=data;
+   const {action,owner,session,room,evidence,mode,audio,code,participant,operation,alert,result,autoSpam,autoRename}=data;
    if(!validId(room)||!validSession(session)||typeof owner!=='string'||! /^[a-f0-9]{64}$/.test(owner))return reply(400);
    const current=this.lease;
    if(this.standaloneOperation&&Date.now()>=this.standaloneOperation.deadline)this.standaloneOperation=null;
@@ -118,60 +121,72 @@ export class Room {
    }
    const matches=current&&same(current.owner,owner)&&same(current.session,session)&&same(current.room,room);
    if(action==='arm'){
-    if(matches)return this.status(!current.delegation?.owner); // Retries cannot renew or reset the absolute limit.
+    if(matches)return this.status(true); // Retries cannot renew or reset the absolute limit.
     if(current||this.standaloneOperation)return reply(409);
     if(this.retired.has(session))return reply(410);
-    const now=Date.now();this.lease={owner,session,room,armedAt:now,deadline:now+IDLE_MS,absolute:now+ABSOLUTE_MS,evidence:evidence===true,audio:audio===true,mode:validMode(mode)?mode:'normal'};
+    const now=Date.now();this.lease={owner,session,room,armedAt:now,ownerSeen:now,autoSpam:autoSpam!==false,autoRename:autoRename!==false,deadline:now+IDLE_MS,absolute:now+ABSOLUTE_MS,evidence:evidence===true,audio:audio===true,mode:validMode(mode)?mode:'normal',delegates:new Map(),invites:new Map(),results:new Map()};
     this.stop('Room authorized / waiting for stream');this.scheduleExpiry();return this.status();
    }
    if(action==='stop'&&!current){this.retire(session);return reply(410)} // cancel even if stop arrives before arm
    if(!current)return reply(410);
-   const d=current.delegation;
-   const delegate=!!(d?.owner&&same(d.owner,owner)&&same(d.session,session));
-   // The only principal eligible to delegate is the signed original RTMS
-   // operator. A one-use random invitation is delivered privately by that
-   // host to a co-host whose UUID was checked in the native Zoom roster.
+   this.monitors();
+   const d=current.delegates.get(owner);
+   const delegate=!!(d&&same(d.session,session));
+   // Host-approved, one-time codes are scoped to the intended Zoom co-host UUID.
    if(action==='invite'){
-    if(!matches||!this.active||this.state!=='Public chat connected'||current.operation||d?.owner||!validSession(code)||!uuidId(participant))return reply(403);
-    current.leadNotice=null;current.delegation={code:mac(this.env.HOST_KEY,'invite:'+code),participant:participant.toLowerCase(),deadline:Date.now()+120000};
+    if(!matches||!this.active||this.state!=='Public chat connected'||!validSession(code)||!uuidId(participant)||current.delegates.size+current.invites.size>=32)return reply(403);
+    const uuid=participant.toLowerCase();
+    if([...current.delegates.values()].some(d=>d.participant===uuid))return reply(409);
+    current.invites.set(uuid,{code:mac(this.env.HOST_KEY,'invite:'+code),deadline:Date.now()+120000});
     return this.status(true);
    }
    if(action==='claim'){
-    if(!d||d.owner||!this.active||this.state!=='Public chat connected'||this.full||Date.now()>=d.deadline||current.operation||!validSession(code)||!uuidId(participant)||d.participant!==participant.toLowerCase()||!same(d.code,mac(this.env.HOST_KEY,'invite:'+code))||same(owner,current.owner))return reply(403);
-    d.owner=owner;d.session=session;d.deadline=Date.now()+12000;delete d.code;
+    const uuid=uuidId(participant)?participant.toLowerCase():null,i=current.invites.get(uuid);
+    if(!i||!this.active||this.state!=='Public chat connected'||this.full||!validSession(code)||!same(i.code,mac(this.env.HOST_KEY,'invite:'+code))||same(owner,current.owner)||d)return reply(403);
+    current.invites.delete(uuid);current.delegates.set(owner,{owner,session,participant:uuid,deadline:Date.now()+12000});this.renew();
     return this.status(true);
    }
    if(action==='lead-status'){
-    if(!delegate||Date.now()>=d.deadline)return reply(403);
-    d.deadline=Date.now()+12000;return this.status(true);
+    if(!delegate)return reply(403);
+    d.deadline=Date.now()+12000;this.renew();return this.status(true);
    }
    if(action==='reclaim'){
     if(!matches)return reply(403);
     if(current.operation)return reply(409);
-    current.delegation=null;current.leadNotice='reclaimed';return this.status(true);
+    if(participant!==undefined){
+     if(!uuidId(participant))return reply(400);
+     const uuid=participant.toLowerCase();current.invites.delete(uuid);
+     for(const [key,d] of current.delegates)if(d.participant===uuid)current.delegates.delete(key);
+    }else{current.invites.clear();current.delegates.clear()}
+    return this.status(true);
    }
    if(action==='leave-lead'){
     if(!delegate)return reply(403);
-    if(current.operation)return reply(409);
-    current.delegation=null;current.leadNotice='returned';return this.status(false);
+    if(current.operation?.owner===owner)return reply(409);
+    current.delegates.delete(owner);return this.status(false);
    }
-   const leader=(matches&&!d?.owner)||(delegate&&Date.now()<d.deadline);
+   const leader=!!(matches||delegate);
    if(action==='lock'){
     if(!leader)return reply(403);
     if(!validSession(operation))return reply(400);
-    if(current.operation)return reply(409);
-    current.operation={owner,session,id:operation};return this.status(true);
+    if(alert&&current.results.has(alert))return reply(409);if(current.operation)return reply(423);
+    // Reserve a specific authenticated receiver alert atomically with the action.
+    if(alert&&!this.alerts.some(a=>a.id===alert))return reply(409);
+    current.operation={owner,session,id:operation,alert,role:matches?'host':'cohost',participant:delegate?d.participant:undefined};
+    if(alert)current.results.set(alert,{alert,result:'uncertain',role:current.operation.role,participant:current.operation.participant,at:Date.now(),expires:Date.now()+120000});
+    return this.status(true);
    }
    if(action==='unlock'){
     if(!current.operation||!same(current.operation.owner,owner)||!same(current.operation.session,session)||!same(current.operation.id,operation))return reply(403);
+    const id=current.operation.alert;if(id)current.results.set(id,{alert:id,result:result||'uncertain',role:current.operation.role,participant:current.operation.participant,at:Date.now(),expires:Date.now()+120000});
     current.operation=null;return this.status(leader);
    }
    if(!matches)return reply(403);
-   if(action==='stop'){if(current.operation&&d?.owner)return reply(409);this.closeLease('Stopped / cleared');return this.status()}
+   if(action==='stop'){if(current.operation)return reply(409);this.closeLease('Stopped / cleared');return this.status()}
    if(action==='status'){
-    if(d?.owner&&Date.now()>=d.deadline&&!current.operation){current.delegation=null;current.leadNotice='disconnected';}
+    current.ownerSeen=Date.now();if(typeof autoSpam==='boolean')current.autoSpam=autoSpam;if(typeof autoRename==='boolean')current.autoRename=autoRename;
     if(validMode(mode)&&mode!==current.mode){current.mode=mode;this.active?.scan.setMode(mode);this.active?.audioScan?.setMode(mode);}
-    current.deadline=Math.min(Date.now()+IDLE_MS,current.absolute);this.scheduleExpiry();return this.status(!current.delegation?.owner)
+    this.renew();return this.status(true)
    }
    return reply(400);
   }
@@ -197,7 +212,7 @@ export class Room {
    // V2 signaling is the sole authoritative sender -> SDK participant UUID source.
    const alert={...a,id:randomBytes(16).toString('hex')};
    ctx.alertUsers.set(alert.id,{uid:match.user,generation:ctx.generation,incarnation:ctx.incarnations.get(match.user)||0,deadline:Math.min(Date.now()+IDENTITY_MS,a.at+15000)});
-   if(this.lease?.evidence===true&&a.pattern!=='alternating')alert.evidence={text:match.text.slice(0,2048),truncated:match.text.length>2048,repetitions:a.repetitions};
+   if(this.lease?.evidence===true&&!a.pattern)alert.evidence={text:match.text.slice(0,2048),truncated:match.text.length>2048,repetitions:a.repetitions};
    this.alerts=[alert,...this.alerts].slice(0,8);
    const retained=new Set([...this.alerts,...this.audioAlerts].map(x=>x.id));for(const id of ctx.alertUsers.keys())if(!retained.has(id))ctx.alertUsers.delete(id);
   },this.lease.mode);

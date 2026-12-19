@@ -33,7 +33,7 @@ function detector(key,report,mode='normal') {
   const who=key('sender'+user), normalized=c.data.normalize('NFC').toLowerCase().trim().replace(/\s+/gu,' '), fingerprint=who+':'+key(user+'|'+normalized);
   if(t<=(departures.get(who)??-Infinity))return 'ignored';
   const seq=sequences.get(who)||{posts:[],last:now,until:-1};
-  seq.last=now;seq.posts=seq.posts.filter(p=>p.t>=now-15000);seq.posts.push({t,fingerprint});seq.posts.sort((a,b)=>a.t-b.t);seq.posts=seq.posts.slice(-12);sequences.set(who,seq);
+  seq.last=now;seq.posts=seq.posts.filter(p=>p.t>=now-15000);seq.posts.push({t,fingerprint,variant:normalized.length>=8?key(user+'|'+normalized.normalize('NFKC').replace(/[!?.,;:…]+/gu,' ').replace(/\s+/gu,' ').trim()):null});seq.posts.sort((a,b)=>a.t-b.t);seq.posts=seq.posts.slice(-12);sequences.set(who,seq);
   const g=groups.get(fingerprint)||{times:[],until:-1};
   g.last=now;groups.set(fingerprint,g);
   g.times=g.times.filter(x=>x>=now-15000);
@@ -48,6 +48,17 @@ function detector(key,report,mode='normal') {
    // Sender id and text are passed transiently to the caller only on a confirmed match.
    report({label:a.label,at:end,span,repetitions:threshold,delay:Math.max(0,now-end)}, {user, text:c.data});
    return 'alert';
+  }
+  // Very conservative punctuation/Unicode variation: review-only, never
+  // auto-containment. Do not generalize distinct ordinary short messages.
+  const recent=seq.posts.filter(p=>t-p.t>=0&&t-p.t<=windowMs),last=recent.at(-1);
+  if(last?.variant){const similar=recent.filter(p=>p.variant===last.variant).slice(-threshold);
+   if(similar.length===threshold&&new Set(similar.map(p=>p.fingerprint)).size>1&&t>seq.until){
+    seq.until=t+windowMs;
+    const a=aliases.get(who)||{label:'Guest '+(++serial)};a.last=now;aliases.set(who,a);
+    report({label:a.label,at:t,span:t-similar[0].t,repetitions:threshold,pattern:'variation',delay:Math.max(0,now-t)}, {user,text:c.data});
+    return 'alert';
+   }
   }
   // Two distinct alternating phrases from ONE sender, not general similarity.
   // Lower sensitivity requires three cycles. This is a review-only pattern.
