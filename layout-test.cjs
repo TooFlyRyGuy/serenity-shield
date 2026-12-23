@@ -62,6 +62,7 @@ async function main(){
  await page.setViewportSize({width:350,height:850});await shot('normal-sidebar');
  // A real mocked receiver alert, not CSS or direct DOM mutation.
  await page.evaluate(()=>{document.querySelector('#autoSpam').checked=false;window.alerts=[{id:'a'.repeat(32),label:'Guest 1',at:Date.now(),span:1800,repetitions:3,mapping:'v1'}]});
+ await page.locator('#contentConsent').check();
  await page.locator('#chatToggle').click();
  await tier('Caution','rgb(89, 69, 22)');
  assert.equal(await page.locator('#alertCount').textContent(),'1');

@@ -2,8 +2,10 @@
 const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),crypto=require('node:crypto');
 const script=fs.readFileSync(require('node:path').join(__dirname,'check.js'),'utf8');
 const flush=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r))};
+const chooseProtection=(h,mode)=>{h.el('protectionMode').value=mode;h.el('protectionMode').onchange()};
+const contentClick=h=>{if(!h.el('contentConsent').disabled){h.el('contentConsent').checked=true;h.el('contentConsent').onchange()}h.el('chatToggle').onclick()};
 const target='00000000-0000-4000-8000-000000000001',other='00000000-0000-4000-8000-000000000002';
-function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',delayArm=false,targetRole='attendee',targetId=target,duplicate=false,alerts=[],full=false,moveError=null,confirmMove=true,delayMoves=false,extraRows=[],audioMode="ready",viewport=null,audioAlerts=[],audioState="active"}={}){
+function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',delayArm=false,targetRole='attendee',targetId=target,duplicate=false,alerts=[],full=false,moveError=null,confirmMove=true,delayMoves=false,extraRows=[],audioMode="ready",viewport=null,audioAlerts=[],audioState="active",stopFails=false,receiverAudioOverride=null}={}){
  const elements=new Map(),timers=new Map(),calls=[],lockCalls=[],sdkCalls=[],deferred={},audioCalls=[];let timerId=0,streaming=false,clockOffset=0;
  class Clock extends Date{static now(){return Date.now()+clockOffset}}
  class MockAudio {
@@ -35,13 +37,13 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
   getAppContext:async()=>({context:'zoom-signed-context'}),
   getRTMSStatus:async()=>({rtmsStatus:[{status:streaming?'started':'stopped'}]}),
   startRTMS:async()=>{assert.equal(calls.at(-1).action,'arm');sdkCalls.push('start');streaming=true},
-  stopRTMS:async()=>{sdkCalls.push('stop');streaming=false},
+  stopRTMS:async()=>{sdkCalls.push('stop');if(stopFails)throw Error('stop unconfirmed');streaming=false},
  };
  const fetch=async(url,opts)=>{
   assert.equal(url,'/api/chatguard');assert.equal(opts.headers['x-zoom-context'],'zoom-signed-context');
   const action=opts.headers['x-chatguard-action'],session=opts.headers['x-chatguard-session'];assert.match(session,/^[a-f0-9]{32}$/);
   (['lock','unlock','standalone-lock','standalone-unlock'].includes(action)?lockCalls:calls).push({action,session,evidence:opts.headers['x-chatguard-evidence'],mode:opts.headers['x-chatguard-mode'],audio:opts.headers['x-audioguard'],operation:opts.headers['x-shield-operation']});if(action==='arm'&&delayArm)await new Promise(r=>deferred.arm=r);
-  return {ok:true,status:200,json:async()=>({state:action==='arm'?'Room authorized / waiting for stream':action==='stop'?'Stopped / cleared':'Public chat connected',count:action==='status'?1:0,alerts:['status','lead-status','claim'].includes(action)?alerts:[],full:action==='status'&&full,audioState:action==='status'?audioState:'waiting',audioAlerts:action==='status'?audioAlerts:[],leader:true,leadState:assigned?'cohost':leadState,operationPending:false,mode:'normal',evidenceEnabled:true})}
+  return {ok:true,status:200,json:async()=>({state:action==='arm'?'Room authorized / waiting for stream':action==='stop'?'Stopped / cleared':'Public chat connected',count:action==='status'?1:0,alerts:['status','lead-status','claim'].includes(action)?alerts:[],full:action==='status'&&full,audioState:action==='status'?audioState:'waiting',audioAlerts:action==='status'?audioAlerts:[],leader:true,leadState:assigned?'cohost':leadState,operationPending:false,mode:'normal',audioEnabled:receiverAudioOverride===null?calls.findLast(c=>c.action==='arm')?.audio==='1':receiverAudioOverride,evidenceEnabled:true})}
  };
  vm.runInNewContext(script,{document:{getElementById:el,createElement:make,createTextNode:v=>({textContent:v}),querySelector:()=>el('version')},window:{zoomSdk:sdk,addEventListener(){},matchMedia,AudioContext:audioMode==='unavailable'?undefined:MockAudio},crypto:crypto.webcrypto,AbortSignal,fetch,Date:Clock,console,Option:function(){},location:{reload(){}},setTimeout(fn,ms){const n=++timerId;timers.set(n,{fn,ms});return n},clearTimeout(id){timers.delete(id)}});
  return {el,calls,lockCalls,sdkCalls,deferred,audioCalls,resize,advance(ms){clockOffset+=ms},runTick(ms){const e=[...timers.entries()].find(([,v])=>v.ms===ms);assert(e,'missing timer '+ms);timers.delete(e[0]);return e[1].fn()},setRole(v){role=v},setAssigned(v){assigned=v},setLeadState(v){leadState=v},setAlerts(v){alerts=v},setAudioAlerts(v){audioAlerts=v},setAudioState(v){audioState=v},setMoveError(v){moveError=v},setConfirmMove(v){confirmMove=v},readmit(id){waitingIds.delete(id)},setWaiting(id){waitingIds.add(id)},setName(id,name){names.set(id,name)},setExtraRows(v){extraRows=v},hasTimer(ms){return [...timers.values()].some(t=>t.ms===ms)},resolveMove(id){const pending=pendingMoves.get(id);assert(pending,'no pending move '+id);pendingMoves.delete(id);pending.resolve()},rejectMove(id,code){const pending=pendingMoves.get(id);assert(pending);pendingMoves.delete(id);pending.reject({code})}};
@@ -54,34 +56,54 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  header.el('settingsToggle').onclick();assert.equal(header.el('soundEnabled').checked,false);header.el('settingsClose').onclick();assert.equal(header.el('settings').hidden,true);
  const noHost=harness({role:'attendee'});await flush();assert.equal(noHost.el('settingsToggle').hidden,true);noHost.el('settingsToggle').onclick();assert.equal(noHost.el('settings').hidden,true);
  console.log('PASS header settings and release announcements: hidden by default, mutually exclusive, preference retained, Escape, seen marker and host-only settings');
- const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 26');
+ const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 27');
  assert.equal(host.el('soundEnabled').checked,true);assert.match(host.el('soundStatus').textContent,/starts with monitoring/);assert.deepEqual(host.audioCalls,[]);
- assert.equal(host.el('saveEvidence').checked,true);
+ assert.equal(host.el('saveEvidence').checked,false);
  assert.equal(host.el('autoRename').checked,true);
  assert.equal(host.el('autoRename').disabled,false,'allow opt-out before pilot starts');
- assert.match(host.el('evidenceNotice').textContent,/Notify participants and obtain consent before starting/);
+ assert.match(host.el('evidenceNotice').textContent,/will not be saved/);
+ assert.equal(host.el('protectionMode').value,'privacy');
 
  host.el('action').onclick();await flush();assert.equal(host.el('soundStatus').textContent,'Ready');assert.deepEqual(host.audioCalls,[],'start is silent');
- host.el('chatToggle').onclick();await flush();assert.deepEqual(host.calls.map(c=>c.action),['arm']);assert.equal(host.calls[0].evidence,'1');assert.match(host.el('evidenceNotice').textContent,/Saving flagged public chat/);assert.deepEqual(host.sdkCalls,['start']);
+ host.el('chatToggle').onclick();await flush();assert.deepEqual(host.calls,[],'no consent, no stream');
+ host.el('saveEvidence').checked=true;host.el('saveEvidence').onchange();contentClick(host);await flush();assert.deepEqual(host.calls.map(c=>c.action),['arm']);assert.equal(host.calls[0].evidence,'1');assert.equal(host.calls[0].audio,'0');assert.match(host.el('evidenceNotice').textContent,/Saving flagged public chat/);assert.deepEqual(host.sdkCalls,['start']);
  await host.runTick(1500);await flush();assert.equal(host.el('chatState').textContent,'Public chat connected / 1 posts');assert.equal(host.calls[0].session,host.calls[1].session);assert.equal(host.calls[0].mode,'normal');
  host.el('mode').value='low';host.el('mode').onchange();assert.match(host.el('chatRule').textContent,/4 matching public posts in 7 seconds/);
- host.el('chatToggle').onclick();await flush();assert.equal(host.el('autoRename').checked,true);assert.equal(host.el('saveEvidence').checked,true);assert.deepEqual(host.calls.map(c=>c.action),['arm','status','stop']);assert.deepEqual(host.sdkCalls,['start','stop']);assert.equal(host.calls[2].session,host.calls[0].session);
- host.el('chatToggle').onclick();await flush();assert.notEqual(host.calls[3].session,host.calls[0].session);assert.equal(host.calls[3].mode,'low');host.el('chatToggle').onclick();await flush();
- const cohost=harness({role:'coHost'});await flush();cohost.el('action').onclick();await flush();cohost.el('chatToggle').onclick();await flush();assert.equal(cohost.calls.length,0);assert.equal(cohost.sdkCalls.length,0);assert.match(cohost.el('chatState').textContent,/Original meeting host/);
- const race=harness({delayArm:true});await flush();race.el('action').onclick();await flush();race.el('chatToggle').onclick();await flush();
- race.el('chatToggle').onclick();await flush();assert.deepEqual(race.calls.map(c=>c.action),['arm','stop']);race.deferred.arm();await flush();assert.deepEqual(race.calls.map(c=>c.action),['arm','stop','stop']);assert.equal(race.sdkCalls.length,0);
+ contentClick(host);await flush();assert.equal(host.el('autoRename').checked,true);assert.equal(host.el('saveEvidence').checked,true);assert.deepEqual(host.calls.map(c=>c.action),['arm','status','stop']);assert.deepEqual(host.sdkCalls,['start','stop']);assert.equal(host.calls[2].session,host.calls[0].session);
+ contentClick(host);await flush();assert.notEqual(host.calls[3].session,host.calls[0].session);assert.equal(host.calls[3].mode,'low');contentClick(host);await flush();
+ const modes=harness();await flush();chooseProtection(modes,'room');modes.el('action').onclick();await flush();
+ assert.equal(modes.el('chatState').textContent,'Off — Room Only');assert.equal(modes.el('chatToggle').disabled,true);
+ modes.el('contentConsent').checked=true;modes.el('chatToggle').onclick();await flush();
+ assert.deepEqual(modes.calls,[]);assert.deepEqual(modes.sdkCalls,[]);
+ modes.setName(target,'New name');await modes.runTick(3000);await flush();assert.equal(modes.el('names').textContent,1);
+ chooseProtection(modes,'full');assert.equal(modes.el('protectionMode').value,'room','Full Protection is not implemented');
+ chooseProtection(modes,'privacy');assert.equal(modes.el('contentConsent').checked,false);contentClick(modes);await flush();
+ assert.equal(modes.calls[0].audio,'0');assert.equal(modes.calls[0].evidence,'0');assert.equal(modes.el('protectionMode').disabled,true);
+ chooseProtection(modes,'enhanced');assert.equal(modes.el('protectionMode').value,'privacy','mode upgrade blocked while content stream active');
+ modes.el('chatToggle').onclick();await flush();assert.deepEqual(modes.sdkCalls,['start','stop']);assert.equal(modes.el('contentConsent').checked,false);assert.equal(modes.el('protectionMode').disabled,false);
+ chooseProtection(modes,'enhanced');modes.el('chatToggle').onclick();await flush();assert.deepEqual(modes.sdkCalls,['start','stop'],'fresh consent required after mode change');
+ contentClick(modes);await flush();assert.equal(modes.calls.filter(c=>c.action==='arm').at(-1).audio,'1');assert.deepEqual(modes.sdkCalls,['start','stop','start']);
+ modes.el('chatToggle').onclick();await flush();chooseProtection(modes,'room');assert.equal(modes.el('chatState').textContent,'Off — Room Only');
+ assert.equal(modes.el('names').textContent,1,'roster counters survive content mode stop and switch');
+ const failedStop=harness({stopFails:true});await flush();failedStop.el('action').onclick();await flush();contentClick(failedStop);await flush();failedStop.el('chatToggle').onclick();await flush();
+ assert.equal(failedStop.el('protectionMode').disabled,true,'unconfirmed stream stop keeps mode locked');assert.match(failedStop.el('chatToggle').textContent,/Retry stream stop/);chooseProtection(failedStop,'room');assert.equal(failedStop.el('protectionMode').value,'privacy');
+ const protectionMismatch=harness({receiverAudioOverride:true});await flush();protectionMismatch.el('action').onclick();await flush();contentClick(protectionMismatch);await flush();assert.equal(protectionMismatch.sdkCalls.length,0,'receiver requesting unexpected audio must not start Zoom stream');assert.equal(protectionMismatch.el('chatState').textContent,'Receiver protection mode mismatch');
+ console.log('PASS protection modes: privacy defaults, no consent/no RTMS, metadata-only roster, full unavailable, locked mode, explicit stop then fresh consent, audio gating, retained room activity');
+ const cohost=harness({role:'coHost'});await flush();cohost.el('action').onclick();await flush();contentClick(cohost);await flush();assert.equal(cohost.calls.length,0);assert.equal(cohost.sdkCalls.length,0);assert.match(cohost.el('chatState').textContent,/Original meeting host/);
+ const race=harness({delayArm:true});await flush();race.el('action').onclick();await flush();contentClick(race);await flush();
+ contentClick(race);await flush();assert.deepEqual(race.calls.map(c=>c.action),['arm','stop']);race.deferred.arm();await flush();assert.deepEqual(race.calls.map(c=>c.action),['arm','stop','stop']);assert.equal(race.sdkCalls.length,0);
  const alert={id:'a'.repeat(32),label:'Guest 1',at:Date.now(),span:5000,delay:0,repetitions:3,targetUUID:target,mapping:'verified',evidence:{text:'flagged test',repetitions:3,truncated:false}};
- const runAlert=async opts=>{const h=harness({alerts:[alert],...opts});await flush();h.el('action').onclick();await flush();h.el('autoSpam').checked=opts?.enabled!==false;if(opts?.enableAudio===false)h.el('audioEnabled').checked=false;if(opts?.evidence!==undefined){h.el('saveEvidence').checked=opts.evidence;h.el('saveEvidence').onchange();}h.el('chatToggle').onclick();await flush();await h.runTick(1500);await flush();return h};
+ const runAlert=async opts=>{const h=harness({alerts:[alert],...opts});await flush();h.el('action').onclick();await flush();h.el('autoSpam').checked=opts?.enabled!==false;if(opts?.enableAudio===true)chooseProtection(h,'enhanced');if(opts?.evidence!==undefined){h.el('saveEvidence').checked=opts.evidence;h.el('saveEvidence').onchange();}contentClick(h);await flush();await h.runTick(1500);await flush();return h};
  const audioAlert={id:'8'.repeat(32),at:Date.now(),duration:2000,levelDb:-7,source:'microphone',mapping:'verified',targetUUID:target};
- const audioPilot=harness({audioAlerts:[audioAlert]});await flush();assert.equal(audioPilot.el('audioEnabled').checked,true);audioPilot.el('action').onclick();await flush();assert.equal(audioPilot.calls.length,0,'monitoring alone does not start an audio stream');
- audioPilot.el('chatToggle').onclick();await flush();assert.equal(audioPilot.calls[0].audio,'1');assert.equal(audioPilot.el('audioEnabled').disabled,true);await audioPilot.runTick(1500);await flush();
+ const audioPilot=harness({audioAlerts:[audioAlert]});await flush();assert.equal(audioPilot.el('protectionMode').value,'privacy');chooseProtection(audioPilot,'enhanced');audioPilot.el('action').onclick();await flush();assert.equal(audioPilot.calls.length,0,'monitoring alone does not start an audio stream');
+ contentClick(audioPilot);await flush();assert.equal(audioPilot.calls[0].audio,'1');assert.equal(audioPilot.el('protectionMode').disabled,true);await audioPilot.runTick(1500);await flush();
  assert.equal(audioPilot.el('audioState').textContent,'Level monitoring active');assert.equal(audioPilot.el('level').textContent,'Caution');assert.match(audioPilot.el('alert').textContent,/high audio level alert needs review/);
  assert.match(audioPilot.el('logExport').value,/AudioGuard.*sustained high/);assert.match(audioPilot.el('logExport').value,/Verified source: Renamed Tester/);assert(!audioPilot.el('logExport').value.includes(target));assert.deepEqual(audioPilot.sdkCalls,['start']);
  assert.match(audioPilot.el('meetingSummary').textContent,/1 retained alerts.*1 active.*0 confirmed/);audioPilot.advance(10000);audioPilot.el('clearAll').onclick();assert.equal(audioPilot.el('level').textContent,'Normal');assert.match(audioPilot.el('meetingSummary').textContent,/1 retained alerts.*0 active/);await audioPilot.runTick(1500);await flush();assert.equal(audioPilot.el('alertCount').textContent,0);
- audioPilot.el('action').onclick();await flush();assert.match(audioPilot.el('meetingSummary').textContent,/0m 10s.*1 retained alerts/);assert.equal(audioPilot.el('audioEnabled').disabled,false);assert.equal(audioPilot.el('audioState').textContent,'Off');assert.equal(JSON.parse(audioPilot.el('logExport').value).summary.retainedAlerts,1);
+ audioPilot.el('action').onclick();await flush();assert.match(audioPilot.el('meetingSummary').textContent,/0m 10s.*1 retained alerts/);assert.equal(audioPilot.el('protectionMode').disabled,false);assert.equal(audioPilot.el('audioState').textContent,'Off');assert.equal(JSON.parse(audioPilot.el('logExport').value).summary.retainedAlerts,1);
  const noAudioPilot=await runAlert({audioAlerts:[audioAlert],alerts:[],enableAudio:false});assert.equal(noAudioPilot.calls[0].audio,'0');assert.equal(noAudioPilot.el('audioState').textContent,'Off');assert.equal(noAudioPilot.el('alertCount').textContent,0);assert(!noAudioPilot.el('logExport').value.includes('AudioGuard'));
- const badAudio=harness({audioState:'unavailable'});await flush();badAudio.el('action').onclick();await flush();badAudio.el('audioEnabled').checked=true;badAudio.el('chatToggle').onclick();await flush();await badAudio.runTick(1500);await flush();assert.equal(badAudio.el('audioState').textContent,'Audio unavailable — check Zoom scope or connection');assert.match(badAudio.el('chatState').textContent,/Public chat connected/);
- console.log('PASS AudioGuard UI and meeting summary: private-test default on, explicit opt-out and pilot start, alert only, verified source, clear and retention, no replay, export, stop, unavailable scope isolates chat');
+ const badAudio=harness({audioState:'unavailable'});await flush();badAudio.el('action').onclick();await flush();chooseProtection(badAudio,'enhanced');contentClick(badAudio);await flush();await badAudio.runTick(1500);await flush();assert.equal(badAudio.el('audioState').textContent,'Audio unavailable — check Zoom scope or connection');assert.match(badAudio.el('chatState').textContent,/Public chat connected/);
+ console.log('PASS AudioGuard UI and meeting summary: privacy default, explicit enhanced opt-in and pilot start, alert only, verified source, clear and retention, no replay, export, stop, unavailable scope isolates chat');
  const delegate=await (async()=>{const h=harness({role:'coHost',selfId:other,assigned:true,alerts:[]});await flush();h.el('action').onclick();await flush();h.el('autoSpam').checked=true;h.el('leadInput').value='a'.repeat(32);await h.el('leadJoin').onclick();await flush();return h})();
  assert.deepEqual(delegate.calls.map(x=>x.action),['claim','lead-status']);assert.deepEqual(delegate.sdkCalls,[],'delegate never starts a new RTMS stream');
  assert.match(delegate.el('leadStatus').textContent,/Shared Protection/);
@@ -92,7 +114,7 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  console.log('PASS co-host assignment UI: join, shared stream, serialized containment, host remains authorized and co-host can leave');
  const variation=await runAlert({alerts:[{...alert,pattern:'variation'}]});assert.deepEqual(variation.sdkCalls,['start']);assert.match(variation.el('logExport').value,/Similar message variations detected/);
  const faster=await runAlert({alerts:[{...alert,repetitions:2}]});assert.deepEqual(faster.sdkCalls,['start']);assert.match(faster.el('logExport').value,/sensitivity changed/);
- const spam=await runAlert({});assert.equal(spam.calls[0].evidence,'1');assert.deepEqual(spam.sdkCalls,['start','move:'+target]);assert.equal(spam.el('clearAll').hidden,false);assert.equal(spam.el('level').textContent,'Caution');assert.match(spam.el('alert').textContent,/public chat alert needs review/);
+ const spam=await runAlert({evidence:true});assert.equal(spam.calls[0].evidence,'1');assert.deepEqual(spam.sdkCalls,['start','move:'+target]);assert.equal(spam.el('clearAll').hidden,false);assert.equal(spam.el('level').textContent,'Caution');assert.match(spam.el('alert').textContent,/public chat alert needs review/);
  assert.equal(spam.el('liveCount').textContent,2);assert.equal(spam.el('alertCount').textContent,1);assert.equal(spam.el('containedCount').textContent,1);
  const history=h=>JSON.parse(h.el('logExport').value).containmentHistory;
  assert.equal(history(spam).length,1);assert.deepEqual(spam.lockCalls.map(c=>c.action),['lock','unlock']);assert.equal(spam.lockCalls[0].operation,spam.lockCalls[1].operation);assert.equal(history(spam)[0].outcome,'confirmed');assert.equal(history(spam)[0].participant,'Renamed Tester');
@@ -132,7 +154,7 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  choose(manual);
  manual.setAlerts([{...alert,targetUUID:undefined,mapping:'expired'}]);await manual.runTick(1500);await flush();
  let row=manual.el('inbox').children[0];let select=row.children.find(x=>typeof x.onchange==='function');assert.equal(select.value,target);
- manual.el('chatToggle').onclick();await flush();
+ contentClick(manual);await flush();
  row=manual.el('inbox').children[0];const button=row.children.find(x=>x.textContent==='Contain participant');assert(button&&!button.disabled);button.onclick();await flush();
  assert.deepEqual(manual.sdkCalls,['start','stop','move:'+target]);assert.match(manual.el('logExport').value,/Contained/);
  const rejected=await runAlert({moveError:'10240'});assert.match(rejected.el('logExport').value,/Zoom error 10240/);assert(!rejected.el('logExport').value.includes('raw private details'));
@@ -244,7 +266,7 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  audible.el('soundEnabled').checked=true;audible.el('soundEnabled').onchange();await flush();assert.equal(audible.el('soundStatus').textContent,'Ready');
  audible.el('action').onclick();await flush();
  audible.el('chatTest').onclick();assert.equal(audible.el('alertCount').textContent,0);assert.equal(audible.audioCalls.filter(x=>x==='note').length,2,'practice alert is silent');
- audible.el('autoSpam').checked=false;audible.el('chatToggle').onclick();await flush();
+ audible.el('autoSpam').checked=false;contentClick(audible);await flush();
  audible.setAlerts([{...alert,mapping:'v1',targetUUID:undefined}]);await audible.runTick(1500);await flush();
  assert.equal(audible.el('alertCount').textContent,1);assert.equal(audible.audioCalls.filter(x=>x==='note').length,4);
  await audible.runTick(3000);await flush();await audible.runTick(1500);await flush();
@@ -268,11 +290,11 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  assert.deepEqual(preference.sdkCalls,[],'default-on rename must not act without verified coverage');
  preference.el('autoRename').checked=false;preference.el('autoRename').onchange();
  preference.el('saveEvidence').checked=false;preference.el('saveEvidence').onchange();assert.match(preference.el('evidenceNotice').textContent,/will not be saved/);
- preference.el('chatToggle').onclick();await flush();await preference.runTick(1500);await flush();
+ contentClick(preference);await flush();await preference.runTick(1500);await flush();
  assert.equal(preference.calls[0].evidence,'0');assert.equal(preference.el('autoRename').checked,false);
  for(let i=0;i<3;i++){preference.setName(target,'opt out '+i);await preference.runTick(3000);await flush()}
  assert.deepEqual(preference.sdkCalls,['start']);
- preference.el('chatToggle').onclick();await flush();preference.el('chatToggle').onclick();await flush();await preference.runTick(1500);await flush();
+ contentClick(preference);await flush();contentClick(preference);await flush();await preference.runTick(1500);await flush();
  assert.equal(preference.el('autoRename').checked,false);assert.equal(preference.el('saveEvidence').checked,false);assert.equal(preference.calls.filter(c=>c.action==='arm').at(-1).evidence,'0');
  const disconnected=await runAlert({alerts:[],full:true});assert.equal(disconnected.el('autoRename').checked,true);
  for(let i=0;i<3;i++){disconnected.setName(target,'partial '+i);await disconnected.runTick(3000);await flush()}
@@ -287,7 +309,7 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  assert.equal(layout.el('roomCard').open,true);assert.equal(layout.el('recentActivity').open,true);layout.el('roomCard').open=false;layout.el('recentActivity').open=false;
  layout.resize(1200);children(layout,'primaryStack',['panel','roomCard']);children(layout,'controlStack',['emergencyCard','chat','audioCard']);children(layout,'detailStack',['containmentHistory','incidentLog']);assert.equal(layout.el('roomCard').open,false,'preserve disclosure on wide to wider resize');assert.equal(layout.el('recentActivity').open,false,'preserve recent activity choice');
  layout.resize(350);children(layout,'primaryStack',['panel']);children(layout,'controlStack',['emergencyCard','chat','audioCard']);children(layout,'detailStack',['roomCard','containmentHistory','incidentLog']);assert.equal(layout.el('roomCard').open,false);assert.equal(layout.el('recentActivity').open,false,'preserve recent activity choice even on compact resize');
- console.log('PASS default-on preferences: evidence notice and opt-out, verified rename coverage, preference retention across pilot reconnect.');
+ console.log('PASS privacy-first preferences: evidence notice and opt-in, verified rename coverage, preference retention across pilot reconnect.');
  console.log('PASS breakpoint stack membership and compact reading order; existing nodes and wide disclosure state preserved.');
  console.log('PASS containment ledger: verified names/outcomes, separate attempts, deduped confirmed move count, clear/stop retention, host-access loss cleanup.');
  console.log('PASS live counters and audible alerts: real alert-only, optional preview, throttled chime, no replay/practice sound, blocked audio fallback and opt-out.');
@@ -295,5 +317,5 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  console.log('PASS manual selection retained through identity expiry and pilot stop; SDK error code and actual confirmation tested.');
  console.log('PASS chat Caution survives roster polling and clears after review; blocked automation visibly explained.');
  console.log('PASS late mapping with no duplicate alert, cleared/disabled/expired/V1 refusal; automatic spam containment, renamed unique UUID, host/cohost/unknown rejection, partial coverage refusal, preference, evidence opt-in, archive and log across stop, replay refusal');
- console.log('PASS Development 26 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, unassigned co-host direct stream refusal, late arm canceled without SDK start.');
+ console.log('PASS Development 27 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, unassigned co-host direct stream refusal, late arm canceled without SDK start.');
 })().catch(e=>{console.error(e);process.exitCode=1});

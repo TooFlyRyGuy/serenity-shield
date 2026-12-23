@@ -170,3 +170,5 @@ footer{font-size:11px;color:var(--muted);border-top:1px solid var(--line);paddin
 
 .readiness{background:var(--inset);border-left:3px solid var(--accent);border-radius:6px;padding:8px 9px;margin:7px 0;color:var(--text);font-size:12px}
 .readiness p{margin:4px 0 0;font-size:11px;line-height:1.45;color:var(--muted)}
+
+#protectionCard{grid-column:1/-1}#protectionCard label{font-size:13px}#protectionCard select{margin:6px 0 4px}#protectionCard p{font-size:12px;margin:6px 0 0}#protectionCard .protectionNotice{color:var(--muted);border-left:2px solid var(--line);padding-left:8px}#protectionState{font-size:11px;text-align:right}#contentConsentLabel{font-size:12px;font-weight:500;margin-bottom:10px}
