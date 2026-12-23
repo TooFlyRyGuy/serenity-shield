@@ -191,7 +191,7 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('[data-build]').textContent='DEVELOPMENT / 26';
+  document.querySelector('[data-build]').textContent='DEVELOPMENT / 27';
   // Independent vertical stacks: opening an alert/log never delays the next
   // card in the neighboring column. Reparent the same nodes (not copies) at
   // breakpoints, keeping compact focus order and existing disclosure state.
@@ -226,7 +226,7 @@ else {
   }
   // Header panels share the same live settings nodes; no duplicate controls.
   const headerPanels=[['settingsToggle','settings','settingsClose'],['announcementToggle','announcements','announcementClose']];
-  const announcementVersion='26',announcementKey='serenity-shield-announcement-seen';
+  const announcementVersion='27',announcementKey='serenity-shield-announcement-seen';
   let releaseSeen=false;
   try{releaseSeen=window.localStorage?.getItem(announcementKey)===announcementVersion;}catch{}
   function updateAnnouncementDot(){
@@ -355,9 +355,9 @@ else {
   const autoRename=el('autoRename'),autoSpam=el('autoSpam'),saveEvidence=el('saveEvidence');
   // These preferences default on, but remain editable before the pilot.
   // Verified coverage and native host confirmation still gate every move.
-  autoRename.checked=true;autoRename.disabled=false;saveEvidence.checked=true;
+  autoRename.checked=true;autoRename.disabled=false;saveEvidence.checked=false;
   function evidenceNotice(){
-    write('evidenceNotice',saveEvidence.disabled
+    write('evidenceNotice',chatEnabled
       ?(chatEvidenceEnabled?'Saving flagged public chat in the incident log. Stop pilot to change.':'Flagged chat text is not being saved.')
       :(saveEvidence.checked?'Saves flagged public chat only. Notify participants and obtain consent before starting; opt out in Settings.':'Flagged chat text will not be saved.'));
   }
@@ -747,7 +747,37 @@ function detector(key,report,mode='normal') {
 
 // Installed inside the existing dashboard scope. Use the existing lifecycle and alert review.
 let chatEpoch=0,chatTimer,chatSeen=new Set(),chatEnabled=false,chatSession=null,chatSessionRequested=false;
-const audioEnabled=el('audioEnabled');audioEnabled.checked=true;
+const protectionSelect=el('protectionMode'),contentConsent=el('contentConsent');
+let selectedProtection='privacy',sharedProtection=null,sharedClaimPending=false;
+protectionSelect.value=selectedProtection;
+contentConsent.checked=false;
+const protectionProfiles={
+ room:{label:'Room Only',description:'Participant activity and host tools. No RTMS, public chat, audio, video or transcripts requested.',notice:'Zoom auto-start must be off. Check the participant’s Active Apps Notifier to verify no Serenity Shield content access.'},
+ privacy:{label:'Privacy',description:'Participant activity and optional public ChatGuard. Our receiver requests public chat only, not audio, video or transcripts.',notice:'Starting ChatGuard may show Zoom’s content notice. The notifier can reflect granted scopes, so verify on a participant device.'},
+ enhanced:{label:'Enhanced',description:'Participant activity, public ChatGuard and AudioGuard level alerts. Our receiver requests public chat and audio, not video or transcripts.',notice:'Starting content protection requires participant notice and consent. Zoom shows its own content-access disclosure.'}
+};
+function protectionUI(){
+ const effective=sharedProtection||selectedProtection, profile=protectionProfiles[effective],locked=chatEnabled||rtmsOwned||rtmsStarting||rtmsStopping||sharedClaimPending;
+ protectionSelect.value=effective;protectionSelect.disabled=locked;
+ write('protectionDescription',profile.description);write('protectionNotice',rtmsOwned&&!chatEnabled?'Verify Zoom has stopped the stream before changing protection mode. '+profile.notice:profile.notice);
+ write('protectionState',sharedLead?'Shared '+profile.label:rtmsOwned&&!chatEnabled?'Verify Zoom stream stop':chatEnabled?(privatePilotConnected?profile.label+' — chat connected':profile.label+' — content requested'):running?'Room monitoring active':'Room monitoring off');
+ el('contentConsentLabel').hidden=effective==='room'||sharedLead||chatEnabled||rtmsOwned;
+ contentConsent.disabled=locked||effective==='room';
+ saveEvidence.disabled=locked||effective==='room';
+ el('chatToggle').disabled=sharedClaimPending||rtmsStarting||rtmsStopping||(!locked&&(effective==='room'||!running||!contentConsent.checked));
+ if(!locked)write('chatToggle',effective==='enhanced'?'Start chat + audio protection':effective==='room'?'Content monitoring disabled':'Start public chat protection');
+ el('chatTest').disabled=chatEnabled||effective==='room';
+ el('audioCard').hidden=!running||effective!=='enhanced';
+ if(running&&effective==='room'&&!locked){write('chatState','Off — Room Only');write('chatNote','No public chat stream will be started in Room Only mode.');}
+ else if(running&&!locked&&el('chatState').textContent==='Off — Room Only'){write('chatState','Off');write('chatNote','Inform participants before starting content protection.');}
+}
+protectionSelect.onchange=()=>{
+ if(chatEnabled||rtmsOwned||rtmsStarting||rtmsStopping||sharedClaimPending){protectionUI();return;}
+ if(!Object.hasOwn(protectionProfiles,protectionSelect.value)){protectionUI();return;}
+ selectedProtection=protectionSelect.value;contentConsent.checked=false;
+ protectionUI();renderLead();evidenceNotice();
+};
+contentConsent.onchange=protectionUI;
 let audioOptIn=false,audioSeen=new Map();
 function audioStatus(state){
  const states={off:'Off',waiting:'Waiting for audio authorization',connecting:'Connecting audio',connected:'Audio connected — waiting for samples',active:'Level monitoring active',unavailable:'Audio unavailable — check Zoom scope or connection',interrupted:'Audio interrupted'};
@@ -800,7 +830,7 @@ function renderLead(){
  const host=originalHostRole(currentRole);
  el('leadPanel').hidden=!running;
  el('leadHostControls').hidden=!host;
- el('leadJoinControls').hidden=host||sharedLead;
+ el('leadJoinControls').hidden=host||sharedLead||selectedProtection==='room';
  el('leadLeave').hidden=!sharedLead;
  el('leadInvite').disabled=!host||!privatePilotConnected||!leadAuthorized||leadOperationPending||containmentBusy||containmentPaused;
  el('leadReclaim').disabled=!host||!chatEnabled||leadState==='host'||leadOperationPending||containmentBusy;
@@ -831,20 +861,21 @@ el('leadReclaim').onclick=async()=>{
  }catch{write('leadInstruction','Cannot revoke shared access while a Zoom action is pending. Verify the last request in Zoom; use native emergency controls if necessary.');}
 };
 el('leadJoin').onclick=async()=>{
- if(!running||chatEnabled||originalHostRole(currentRole))return;
+ if(!running||chatEnabled||sharedClaimPending||selectedProtection==='room'||originalHostRole(currentRole))return;
  const code=el('leadInput').value.trim().toLowerCase();
  if(!/^[a-f0-9]{32}$/.test(code)){write('leadJoinNote','Enter the private assignment code from the host.');return;}
- const epoch=++chatEpoch;
+ const epoch=++chatEpoch;sharedClaimPending=true;protectionUI();
  try{
   const user=await limit(sdk.getUserContext());if(!allowed(user.role)||originalHostRole(user.role)||!participantUuid(user.participantUUID))throw Error();
   const session=newChatSession(),data=await roomRequest('claim',session,{'x-shield-code':code,'x-shield-participant':user.participantUUID});
   if(!running||epoch!==chatEpoch){void roomRequest('leave-lead',session).catch(()=>{});return;}
-  sharedLead=true;chatSession=session;chatSessionRequested=true;chatEnabled=true;rtmsAttempted=true;chatEvidenceEnabled=data.evidenceEnabled===true;audioOptIn=data.audioEnabled===true;
-  updateLead(data);el('leadInput').value='';el('chatTest').disabled=true;saveEvidence.disabled=true;audioEnabled.disabled=true;el('mode').disabled=true;if(['high','normal','low'].includes(data.mode))el('mode').value=data.mode;rules();
+  sharedLead=true;chatSession=session;chatSessionRequested=true;chatEnabled=true;rtmsAttempted=true;chatEvidenceEnabled=data.evidenceEnabled===true;audioOptIn=data.audioEnabled===true;sharedProtection=audioOptIn?'enhanced':'privacy';
+  updateLead(data);el('leadInput').value='';el('chatTest').disabled=true;saveEvidence.disabled=true;el('mode').disabled=true;if(['high','normal','low'].includes(data.mode))el('mode').value=data.mode;rules();
   // Never auto-contain an alert from before the new operator accepted.
   for(const a of data.alerts||[]){const item=chatReport(a);item.containmentStatus='Earlier alert — review only after joining shared monitoring.';chatSeen.add(a.id||a.at+'-'+a.label);}renderQueue();
-  write('chatToggle','Leave shared monitoring');write('leadJoinNote','');evidenceNotice();void checkChat(epoch);
+  write('chatToggle','Leave shared monitoring');write('leadJoinNote','');protectionUI();evidenceNotice();void checkChat(epoch);
  }catch{write('leadJoinNote','Assignment failed or expired. Ask the host for a new code.');}
+ finally{sharedClaimPending=false;protectionUI();}
 };
 el('leadLeave').onclick=()=>{if(!containmentBusy&&!containmentPaused)clearChat();};
 function newChatSession(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}
@@ -858,14 +889,14 @@ let rtmsOwned=false,rtmsStarting=false,rtmsStopping=false,rtmsTimer,rtmsAttempte
 async function stopPilot(){
  clearTimeout(rtmsTimer);
  if(!rtmsOwned||rtmsStarting||rtmsStopping)return;
- rtmsStopping=true;el('chatToggle').disabled=true;
+ rtmsStopping=true;protectionUI();
  try{
   try{await limit(sdk.stopRTMS());}catch{}
   const status=await limit(sdk.getRTMSStatus());
   if(!Array.isArray(status.rtmsStatus)||status.rtmsStatus.some(s=>s.status!=='stopped'))throw Error();
   rtmsOwned=false;write('chatNote','Zoom reports the pilot stopped. Verify the streaming indicator is off.');
  }catch{if(el('chatState').textContent==='Off')write('chatState','Stream stop not confirmed');write('chatNote','Stop RTMS in Zoom or end this private meeting; streaming may continue.');}
- finally{rtmsStopping=false;el('chatToggle').disabled=false;write('chatToggle',rtmsOwned?'Retry stream stop':'Start public chat pilot');}
+ finally{rtmsStopping=false;write('chatToggle',rtmsOwned?'Retry stream stop':'Start public chat protection');protectionUI();}
 }
 async function startPilot(epoch,hostId){
  if(typeof hostId!=='string'||!hostId)throw Error('Missing host identity');
@@ -877,9 +908,9 @@ async function startPilot(epoch,hostId){
  if(!Array.isArray(status.rtmsStatus)||status.rtmsStatus.some(s=>s.status!=='stopped'))throw Error('Existing stream not cleared');
  const current=await limit(sdk.getUserContext());
  if(epoch!==chatEpoch||!running||!originalHostRole(current.role)||current.participantUUID!==hostId)throw Error('Host or room changed');
- rtmsOwned=true;rtmsStarting=true;write('chatState','Requesting public chat stream…');
+ rtmsOwned=true;rtmsStarting=true;protectionUI();write('chatState',audioOptIn?'Requesting chat + audio stream…':'Requesting public chat stream…');
  try{await limit(sdk.startRTMS());}
- finally{rtmsStarting=false;if(epoch!==chatEpoch||!running)void stopPilot();}
+ finally{rtmsStarting=false;protectionUI();if(epoch!==chatEpoch||!running)void stopPilot();}
  if(epoch===chatEpoch&&running){
    rtmsStartTime=Date.now();
    rtmsTimer=setTimeout(()=>{clearChat();write('chatState','15-minute pilot complete — restart to continue');},900000);
@@ -887,7 +918,7 @@ async function startPilot(epoch,hostId){
  }
 }
 function clearChat(){
- audioOptIn=false;audioEnabled.disabled=false;audioSeen.clear();audioStatus('off');
+ audioOptIn=false;sharedProtection=null;contentConsent.checked=false;audioSeen.clear();audioStatus('off');
  coordination.dropChat();
  const priorSession=chatSession,requested=chatSessionRequested,wasShared=sharedLead;chatSession=null;chatSessionRequested=false;if(priorSession&&requested){if(wasShared)void roomRequest('leave-lead',priorSession).catch(()=>{});else void closeRoomSession(priorSession);}
  sharedLead=false;leadAuthorized=false;leadState='host';leadParticipant=null;monitorParticipants=[];monitorCount=0;sharedResults.clear();el('sharedHistoryPanel').hidden=true;leadInvite='';leadOperationPending=false;el('mode').disabled=false;renderLead();
@@ -896,8 +927,9 @@ function clearChat(){
  el('chatState').closest?.('#chat')?.removeAttribute('data-feed');
  el('chatTest').disabled=false;chatEnabled=false;chatEpoch++;clearTimeout(chatTimer);chatSeen.clear();chatPending.clear();
  if(running)renderQueue();
- write('chatState','Off');write('chatToggle',rtmsOwned?'Stop public chat pilot':'Start public chat pilot');
- write('chatNote','Private pilot: repeated public posts within 7 seconds. No message deletion. End the test meeting if stop is not confirmed.');
+ write('chatState','Off');write('chatToggle',rtmsOwned?'Stop content protection':'Start public chat protection');
+ write('chatNote','Content off. Reconfirm participant notice and consent before starting. End the test meeting if Zoom stream stop is not confirmed.');
+ protectionUI();evidenceNotice();
  if(rtmsOwned)void stopPilot();
 }
 function chatReport(a,practice=false){
@@ -993,6 +1025,7 @@ async function checkChat(epoch){
   const data=await r.json();
   if(epoch!==chatEpoch)return;
   if(!Array.isArray(data.alerts)||typeof data.state!=='string'||typeof data.leader!=='boolean')throw Error();
+  if(!sharedLead&&typeof data.audioEnabled==='boolean'&&data.audioEnabled!==audioOptIn){failure='Receiver protection mode mismatch';throw Error();}
   updateLead(data);
   if(sharedLead&&['high','normal','low'].includes(data.mode)){el('mode').value=data.mode;rules();}
   if(sharedLead&&!leadAuthorized)throw Error('Assignment ended');
@@ -1012,7 +1045,7 @@ async function checkChat(epoch){
    throw Error();
   }
   if(['Disconnected / restart stream','Zoom rejected handshake','Stopped / cleared'].some(v=>data.state.startsWith(v))){failure=data.state;throw Error();}
-  privatePilotConnected=!data.full&&data.state==='Public chat connected';
+  privatePilotConnected=!data.full&&data.state==='Public chat connected';protectionUI();
   if(!privatePilotConnected)coordination.dropChat();
   // Correlation is independent of the auto-containment checkbox and uses only
   // authenticated, verified sender UUIDs from the current complete chat feed.
@@ -1056,14 +1089,15 @@ async function checkChat(epoch){
  }catch{if(epoch===chatEpoch){clearChat();feedTone('error');write('chatState',failure);}}
 }
 el('chatToggle').onclick=()=>{
- if(rtmsStarting||rtmsStopping)return;
+ if(rtmsStarting||rtmsStopping||sharedClaimPending)return;
  if(!running||chatEnabled||rtmsOwned){if(leadOperationPending||sharedLead&&(containmentBusy||containmentPaused)){write('leadInstruction','Complete or verify the current Zoom request before leaving monitoring.');return;}return clearChat();}
- rtmsAttempted=false;rtmsStartTime=0;chatEvidenceEnabled=saveEvidence.checked;saveEvidence.disabled=true;audioOptIn=audioEnabled.checked;audioEnabled.disabled=true;audioStatus('waiting');evidenceNotice();
- try{chatSession=newChatSession()}catch{saveEvidence.disabled=false;chatEvidenceEnabled=false;audioOptIn=false;audioEnabled.disabled=false;audioStatus('off');evidenceNotice();write('chatState','Secure session unavailable');return;}
- write('chatDiag','Identity diagnostics will appear after connecting.');el('chatTest').disabled=true;chatEnabled=true;write('chatState','Authorizing this meeting…');write('chatToggle','Stop public chat pilot for everyone');checkChat(++chatEpoch);
+ if(selectedProtection==='room'||!contentConsent.checked)return;
+ rtmsAttempted=false;rtmsStartTime=0;chatEvidenceEnabled=saveEvidence.checked;audioOptIn=selectedProtection==='enhanced';audioStatus('waiting');
+ try{chatSession=newChatSession()}catch{chatEvidenceEnabled=false;audioOptIn=false;audioStatus('off');protectionUI();evidenceNotice();write('chatState','Secure session unavailable');return;}
+ write('chatDiag','Identity diagnostics will appear after connecting.');el('chatTest').disabled=true;chatEnabled=true;write('chatState','Authorizing this meeting…');write('chatToggle','Stop content protection for everyone');protectionUI();evidenceNotice();checkChat(++chatEpoch);
 };
 el('chatTest').onclick=()=>{
- if(!running||chatEnabled||rtmsOwned)return;
+ if(!running||chatEnabled||rtmsOwned||selectedProtection==='room')return;
  const t=Date.now();
  const d=detector(x=>x,a=>chatReport(a,true),el('mode').value);
  for(let i=0;i<chatLimit(el('mode').value);i++)d.accept({msg_type:18,content:{timestamp:t-(chatLimit(el('mode').value)-1)*450+450*i,operation_type:1,chat_session:{type:1},sender:{user_id:1},message_id:'test'+i,data:'practice'}},t);
@@ -1095,7 +1129,7 @@ function reset(title,note,host=false) {
     write('result','Ready — no meeting controls changed.'); el('drill').disabled=!host||emergencyBusy;
     write('action',host?'Start monitoring':'Check again');
     el('action').disabled=false;
-    el('action').onclick=host?start:()=>location.reload();
+    el('action').onclick=host?start:()=>location.reload();protectionUI();
   }
   const ready=()=>reset('Dashboard ready','Monitoring is off. Start to compare the participant list every 3 seconds.',true);
   function start() {
@@ -1103,7 +1137,7 @@ function reset(title,note,host=false) {
     write('action','Stop monitoring'); el('action').onclick=()=>{if(leadOperationPending||sharedLead&&(containmentBusy||containmentPaused)){write('leadInstruction','Complete or verify the current Zoom request before stopping monitoring.');return;}ready();};
     // Initialize Web Audio in the real Start Monitoring click, not an async
     // Zoom or receiver callback. No startup chime; only real alerts or a preview.
-    void configureSound();sample(++generation);
+    protectionUI();void configureSound();sample(++generation);
   }
   async function sample(token) {
     try {
@@ -1129,7 +1163,7 @@ function reset(title,note,host=false) {
         if(changes.length)events=[stamp+' - '+changes.join(', '),...events].slice(0,5);
         if(events.length)el('feed').replaceChildren(...events.map(t=>{const li=document.createElement('li');li.textContent=t;return li}));
         keys.forEach(k=>write(k,totals[k]+=delta[k]));
-        write('count',next.size);write('liveCount',next.size); el('panel').hidden=false; el('roomCard').hidden=false; el('chat').hidden=false;el('audioCard').hidden=false;
+        write('count',next.size);write('liveCount',next.size); el('panel').hidden=false; el('roomCard').hidden=false; el('chat').hidden=false;protectionUI();
         roomReport=report;
         for(const signal of report.disruptions)recordCoordination(signal,now);
         const newRosterAlert=queue.update(report,stamp);

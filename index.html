@@ -12,13 +12,13 @@
 <main>
   <header class="brand">
     <div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div>
-    <span class="brandActions"><small data-build>DEVELOPMENT / 26</small>
+    <span class="brandActions"><small data-build>DEVELOPMENT / 27</small>
       <button id="announcementToggle" type="button" class="iconButton" aria-label="App announcements" title="App announcements" aria-controls="announcements" aria-expanded="false"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span id="announcementDot" class="notificationDot" hidden aria-hidden="true"></span></button>
       <button id="settingsToggle" type="button" class="iconButton" hidden aria-label="Settings" title="Settings" aria-controls="settings" aria-expanded="false"><span aria-hidden="true" class="gearGlyph">⚙︎</span></button>
     </span>
     <section id="announcements" class="headerPanel card" hidden aria-label="App announcements">
       <div class="headerPanelTitle"><h2>App announcements</h2><button id="announcementClose" class="iconButton" type="button" aria-label="Close announcements">×</button></div>
-      <article><strong>Development 26</strong><p>Shared Protection supports multiple invited co-hosts while the host remains active. Live AudioGuard diagnostics show measured level, peak and threshold.</p></article><article><strong>Development 25</strong><p>AudioGuard is selected by default for private testing. Starting the shared pilot still requires participant notice and consent; opt out in Settings before starting.</p></article>
+      <article><strong>Development 27 — Protection modes</strong><p>Choose Room Only, Privacy, or Enhanced Protection. Audio and flagged-text retention are off by default. Full Protection is reserved for future VideoGuard testing.</p></article><article><strong>Development 26</strong><p>Shared Protection supports multiple invited co-hosts while the host remains active. Live AudioGuard diagnostics show measured level, peak and threshold.</p></article><article><strong>Development 25</strong><p>AudioGuard is selected by default for private testing. Starting the shared pilot still requires participant notice and consent; opt out in Settings before starting.</p></article>
       <article><strong>Development 24</strong><p>Improved repeat detection, longer chat pilot, safer containment after readmission, clearer queue controls, and host-approved co-host Security Lead assignment.</p></article>
       <article><strong>Development 23</strong><p>Experimental AudioGuard level alerts, a meeting security summary, and a developer feedback link. Audio requires opt-in and authorization.</p></article>
       <article><strong>Development 22</strong><p>Audible alerts are enabled by default. Settings and release announcements are now available from the header.</p></article>
@@ -33,8 +33,8 @@
         <label class="setting"><input type="checkbox" id="coordinationEnabled" checked> Detect possible coordinated disruption</label><p>Warning for two distinct verified attendees, Critical for three or more, with qualifying spam, repeated renames or reentry in 30 seconds. Alerts only; no automatic room-wide lockdown.</p>
         <label class="setting"><input type="checkbox" id="autoSpam" checked> Automatically contain repeated public chat spam</label><p>Moves a uniquely verified attendee to the waiting room. Never targets hosts or co-hosts. Private beta; messages are not deleted.</p><p id="chatRule">3 matching public posts in 7 seconds.</p>
         <label class="setting"><input type="checkbox" id="autoRename" checked> Automatically contain repeated renames</label><p>Applies when the verified private chat pilot is connected. Zoom confirmation is still required.</p>
-        <label class="setting"><input type="checkbox" id="audioEnabled" checked> AudioGuard beta — detect sustained loud audio</label><p>On by default for private testing. Notify participants and obtain consent before starting the public chat pilot; uncheck this setting to opt out. Analyzes levels in memory; no audio recording, transcript, or automatic muting. Requires the additional Zoom audio permission.</p>
-        <label class="setting"><input type="checkbox" id="saveEvidence" checked> Save flagged public chat in the incident log</label><p>On by default. Notify participants and obtain appropriate consent before starting the pilot. Turn off before starting if you do not want flagged text saved. No private chat or video is captured.</p>
+        <p>AudioGuard is available only in Enhanced Protection. Set the protection mode on the main dashboard.</p>
+        <label class="setting"><input type="checkbox" id="saveEvidence"> Save flagged public chat in the incident log</label><p>Off by default. Enable only for a consented test or incident workflow. Flagged public text stays in the session log unless exported. No private chat or video is captured.</p>
         <footer>Activity stays in memory. Brief changes between checks may be missed. Clear alerts without deleting the incident log; download before closing. <a href="mailto:ryanrobertlee@gmail.com?subject=Serenity%20Shield%20feedback">Report a bug or suggest a feature</a></footer>
       </section>
   </header>
@@ -44,9 +44,20 @@
       <button id="action" disabled>Connecting…</button>
     </div>
     <div id="host" hidden>
+      <section id="protectionCard" class="card" aria-label="Protection mode">
+        <div class="chatHead"><label for="protectionMode"><strong>Protection mode</strong></label><strong id="protectionState" role="status">Room monitoring off</strong></div>
+        <select id="protectionMode" aria-describedby="protectionDescription">
+          <option value="room">Room Only — metadata</option>
+          <option value="privacy" selected>Privacy — public chat</option>
+          <option value="enhanced">Enhanced — chat + audio</option>
+          <option value="full" disabled>Full — video coming later</option>
+        </select>
+        <p id="protectionDescription">Participant activity and optional public ChatGuard. No audio, video or transcripts requested by our receiver.</p>
+        <p id="protectionNotice" class="protectionNotice">Zoom may disclose granted content scopes even if the receiver requests less. Check the participant's Zoom notice during testing.</p>
+      </section>
       <details id="leadPanel" class="card" hidden aria-label="Shared Protection">
         <summary><strong id="leadStatus" role="status">Shared Protection</strong></summary>
-        <p id="monitorList"></p><p>Host sets shared automatic protection preferences. Every authorized monitor can review alerts and request containment.</p><details id="sharedHistoryPanel" hidden><summary>Recent shared containment results</summary><ul id="sharedHistory"></ul></details><div id="leadHostControls" hidden>
+        <p id="monitorList"></p><p>Host sets shared protection preferences. Joining with a code inherits the host’s content-alert mode; it never starts another stream.</p><details id="sharedHistoryPanel" hidden><summary>Recent shared containment results</summary><ul id="sharedHistory"></ul></details><div id="leadHostControls" hidden>
           <label for="leadSelect">Invite a current Zoom co-host</label><select id="leadSelect"><option value="">Select a co-host…</option></select>
           <button id="leadInvite" disabled>Create private monitoring code</button><p id="leadCode" hidden></p><p id="leadInstruction" role="status">Start public chat monitoring, then invite one or more co-hosts.</p>
           <button id="leadReclaim" disabled>Revoke all co-host monitoring access</button>
@@ -91,11 +102,12 @@
       </section>
         <section id="chat" hidden class="card" aria-label="ChatGuard">
           <div class="chatHead"><h2>Public chat</h2><strong id="chatState" role="status">Off</strong></div>
-          <p id="evidenceNotice" class="evidenceNotice">Saves flagged public chat only. Notify participants and obtain consent before starting; opt out in Settings.</p>
+          <p id="evidenceNotice" class="evidenceNotice">Flagged chat text will not be saved.</p>
+          <label id="contentConsentLabel" class="setting"><input type="checkbox" id="contentConsent"> Participants have been informed and consented to the selected content monitoring.</label>
           <button id="chatToggle">Start public chat pilot</button><p id="chatNote" aria-live="polite"></p>
           <details><summary>Chat test tools</summary><p id="chatDiag" aria-live="polite">Identity diagnostics will appear after connecting.</p><button id="chatTest">Simulate 3 repeated posts</button></details>
         </section>
-        <section class="card" id="audioCard" aria-label="AudioGuard beta"><div class="chatHead"><h2>AudioGuard beta</h2><strong id="audioState" role="status">Off</strong></div><p>Loud-level alerts only; selected by default for private testing. Starts with the shared monitoring stream after participant notice and consent. Opt out in Settings before starting. No recording or automatic mute.</p><details id="audioDiagnostics" hidden><summary>Live audio diagnostics</summary><p>Current level: <strong id="audioLevel">No recent samples</strong></p><meter id="audioMeter" min="0" max="96" value="0" aria-label="Current relative audio level" style="width:100%"></meter><p id="audioMetrics"></p></details></section>
+        <section class="card" id="audioCard" aria-label="AudioGuard beta"><div class="chatHead"><h2>AudioGuard beta</h2><strong id="audioState" role="status">Off</strong></div><p>Enhanced mode only. Measures sustained audio levels in memory; no recording, speech recognition, transcription or automatic mute.</p><details id="audioDiagnostics" hidden><summary>Live audio diagnostics</summary><p>Current level: <strong id="audioLevel">No recent samples</strong></p><meter id="audioMeter" min="0" max="96" value="0" aria-label="Current relative audio level" style="width:100%"></meter><p id="audioMetrics"></p></details></section>
       </div>
       <div id="detailStack" class="dashboardStack">
         <details id="roomCard" hidden class="card" aria-label="Room activity">
