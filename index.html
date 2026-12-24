@@ -5,6 +5,7 @@
   <title>Serenity Shield | Host dashboard</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="https://appssdk.zoom.us/sdk.js"></script>
+  <script defer src="dashboard.js"></script>
   <script defer src="check.js"></script>
   <link rel="icon" href="/dove.png">
 </head>
@@ -12,12 +13,13 @@
 <main>
   <header class="brand">
     <div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div>
-    <span class="brandActions"><small data-build>DEVELOPMENT / 27</small>
+    <span class="brandActions"><small data-build>DEVELOPMENT / 28</small>
       <button id="announcementToggle" type="button" class="iconButton" aria-label="App announcements" title="App announcements" aria-controls="announcements" aria-expanded="false"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span id="announcementDot" class="notificationDot" hidden aria-hidden="true"></span></button>
       <button id="settingsToggle" type="button" class="iconButton" hidden aria-label="Settings" title="Settings" aria-controls="settings" aria-expanded="false"><span aria-hidden="true" class="gearGlyph">⚙︎</span></button>
     </span>
     <section id="announcements" class="headerPanel card" hidden aria-label="App announcements">
       <div class="headerPanelTitle"><h2>App announcements</h2><button id="announcementClose" class="iconButton" type="button" aria-label="Close announcements">×</button></div>
+      <article><strong>Build 28 · DoorGuard</strong><p>Review waiting arrivals, see who joined during a burst and arrange your cards in Settings. Automatic entry starts off.</p></article>
       <article><strong>Development 27 — Protection modes</strong><p>Choose Room Only, Privacy, or Enhanced Protection. Audio and flagged-text retention are off by default. Full Protection is reserved for future VideoGuard testing.</p></article><article><strong>Development 26</strong><p>Shared Protection supports multiple invited co-hosts while the host remains active. Live AudioGuard diagnostics show measured level, peak and threshold.</p></article><article><strong>Development 25</strong><p>AudioGuard is selected by default for private testing. Starting the shared pilot still requires participant notice and consent; opt out in Settings before starting.</p></article>
       <article><strong>Development 24</strong><p>Improved repeat detection, longer chat pilot, safer containment after readmission, clearer queue controls, and host-approved co-host Security Lead assignment.</p></article>
       <article><strong>Development 23</strong><p>Experimental AudioGuard level alerts, a meeting security summary, and a developer feedback link. Audio requires opt-in and authorization.</p></article>
@@ -26,6 +28,10 @@
     </section>
       <section id="settings" class="headerPanel card" hidden aria-label="Settings &amp; information">
         <div class="headerPanelTitle"><h2>Settings</h2><button id="settingsClose" type="button" class="iconButton" aria-label="Close settings">×</button></div>
+        <details id="arrange"><summary>Arrange dashboard cards</summary>
+        <p>Drag a row or use the arrows. Changes apply to this window size on this device. Inactive cards appear when available.</p>
+        <label for="layoutProfile">Personal layout on this device</label><select id="layoutProfile"><option value="1">Layout 1</option><option value="2">Layout 2</option><option value="3">Layout 3</option><option value="4">Layout 4</option><option value="5">Layout 5</option><option value="6">Layout 6</option></select><ol id="cardOrder"></ol><button id="layoutReset">Restore default layout</button><p id="layoutNote" role="status"></p>
+        </details>
         <label class="setting"><input type="checkbox" id="soundEnabled" checked> Audible alerts</label>
         <div class="soundControl"><p id="soundStatus" role="status">On — starts with monitoring</p><button id="soundTest" type="button">Test sound</button></div>
         <p>A short chime on this device for new live alerts. Use headphones to keep it discreet; speakers may be picked up by your microphone.</p>
@@ -35,6 +41,7 @@
         <label class="setting"><input type="checkbox" id="autoRename" checked> Automatically contain repeated renames</label><p>Applies when the verified private chat pilot is connected. Zoom confirmation is still required.</p>
         <p>AudioGuard is available only in Enhanced Protection. Set the protection mode on the main dashboard.</p>
         <label class="setting"><input type="checkbox" id="saveEvidence"> Save flagged public chat in the incident log</label><p>Off by default. Enable only for a consented test or incident workflow. Flagged public text stays in the session log unless exported. No private chat or video is captured.</p>
+        <p>DoorGuard adapts waiting room rules by Katy and the Safety Helper project contributors. <a href="/Safety-Helper-LICENSE.txt" target="_blank" rel="noopener">MIT license</a></p>
         <footer>Activity stays in memory. Brief changes between checks may be missed. Clear alerts without deleting the incident log; download before closing. <a href="mailto:ryanrobertlee@gmail.com?subject=Serenity%20Shield%20feedback">Report a bug or suggest a feature</a></footer>
       </section>
   </header>
@@ -78,6 +85,7 @@
               <div><strong id="containedCount">0</strong><span title="Verified waiting-room moves by Serenity Shield since opening the app">Contained</span></div>
             </div>
           </div>
+          <button id="showWho" hidden aria-controls="who">Rapid arrivals · Who arrived?</button>
           <div id="alertActions" class="alertActions" hidden><button id="jump" hidden>Review alerts</button><button id="clearAll" hidden aria-label="Clear all alerts, keep incident log">Clear all</button></div>
           <p id="containmentProgress" role="status" hidden></p>
           <button id="resumeContainment" hidden title="Check the named attendee and close the native Zoom confirmation first; this does not mark the move confirmed">I checked Zoom — resume queue</button>
@@ -100,6 +108,18 @@
           <p>Serenity Shield’s lockdown is partial. Use Zoom’s controls for full suspension and recovery.</p>
         </details>
       </section>
+        <section id="doorCard" hidden class="card" aria-label="DoorGuard">
+          <div class="chatHead"><h2>DoorGuard</h2><strong id="doorCount">Off</strong></div>
+          <details id="who" hidden><summary id="whoLabel" tabindex="0">Who arrived?</summary><p>Observed Zoom names · arrivals alone do not indicate disruption.</p><ol id="whoList"></ol></details>
+          <p id="doorState" role="status">Checking waiting room…</p>
+          <button id="doorToggle" disabled>Start spaced admissions</button>
+          <details id="doorDetails"><summary>Waiting room</summary>
+            <p>Host only. New arrivals wait at least 10 seconds, one at a time. Use Zoom for manual admits. A hold lasts until monitoring stops.</p>
+            <label for="doorGap">Seconds between admissions</label>
+            <select id="doorGap"><option>10</option><option>15</option><option>30</option><option>60</option></select>
+            <ol id="doorQueue"></ol>
+          </details>
+        </section>
         <section id="chat" hidden class="card" aria-label="ChatGuard">
           <div class="chatHead"><h2>Public chat</h2><strong id="chatState" role="status">Off</strong></div>
           <p id="evidenceNotice" class="evidenceNotice">Flagged chat text will not be saved.</p>

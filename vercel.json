@@ -31,5 +31,5 @@
       ]
     }
   ],
-  "buildCommand": "mkdir -p public && cp index.html style.css check.js dove.png public/"
+  "buildCommand": "mkdir -p public && cp index.html style.css check.js dashboard.js Safety-Helper-LICENSE.txt dove.png public/"
 }

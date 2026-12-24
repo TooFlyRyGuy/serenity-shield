@@ -17,7 +17,7 @@ window.zoomSdk={
  putParticipantToWaitingRoom:async()=>{},getWaitingRoomParticipants:async()=>({participants:[]})
 };
 `;
-const files={'/':'index.html','/style.css':'style.css','/check.js':'check.js','/dove.png':'dove.png'};
+const files={'/dashboard.js':'dashboard.js','/':'index.html','/style.css':'style.css','/check.js':'check.js','/dove.png':'dove.png'};
 const mime={'.html':'text/html','.css':'text/css','.js':'application/javascript','.png':'image/png'};
 const server=http.createServer((req,res)=>{const file=files[req.url];if(!file){res.writeHead(404);return res.end()}res.writeHead(200,{'content-type':mime[path.extname(file)]});res.end(fs.readFileSync(path.join(__dirname,file)))});
 const screenshots=process.env.SCREENSHOT_DIR;
@@ -76,8 +76,10 @@ async function main(){
  for(const width of [900,1200]){
    await page.setViewportSize({width,height:850});
    await page.waitForFunction(()=>document.querySelector('#chat').parentElement.id==='controlStack');
-   const emergency=await page.locator('.emergency').boundingBox(),chat=await page.locator('#chat').boundingBox();
-   assert(Math.abs(chat.y-(emergency.y+emergency.height)-14)<2,'Public chat must sit immediately below emergency, independent of alert height');
+   const [emergency,chat,door]=await page.evaluate(()=>['emergencyCard','chat','doorCard'].map(id=>document.getElementById(id).getBoundingClientRect().toJSON()));
+
+   assert(Math.abs(door.y-(emergency.y+emergency.height)-14)<2,'DoorGuard follows emergency');
+   assert(Math.abs(chat.y-(door.y+door.height)-14)<2,'Chat follows DoorGuard');
    const alert=await page.locator('#alertCard').boundingBox(),room=await page.locator('#roomCard').boundingBox();
    assert(Math.abs(room.y-(alert.y+alert.height)-14)<2,'Room activity must sit immediately below alert card');
    assert(await page.locator('#recentActivity').evaluate(el=>el.open),'Recent activity starts open');
@@ -92,6 +94,9 @@ async function main(){
  // Trigger roster signals using the same real tracker as production.
  await page.evaluate(()=>{window.rows.push(...Array.from({length:5},(_,i)=>({role:'attendee',screenName:'Guest '+i,participantUUID:'10000000-0000-4000-8000-00000000000'+(i+1)})))});
  await tier('Caution','rgb(89, 69, 22)');
+ await page.locator('#showWho').click();
+ assert.equal(await page.locator('#doorCard #whoList li').count(),5);
+ assert.match(await page.locator('#whoList').innerText(),/Guest 0/);
  await page.evaluate(()=>window.rows.slice(1).forEach(r=>r.screenName+=' renamed'));
  await tier('Warning','rgb(101, 48, 25)');
  await page.evaluate(()=>{window.returners=window.rows.slice(1);window.rows=window.rows.slice(0,1)});
@@ -111,6 +116,16 @@ async function main(){
  await page.locator('#action').click();assert.equal(await page.locator('body').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(11, 32, 38)');
  await page.locator('#action').click();await tier('Normal','rgb(11, 32, 38)');await shot('normal-dashboard');
  await page.setViewportSize({width:350,height:850});await page.waitForFunction(()=>!document.querySelector('#roomCard').open);
+ await page.click('#settingsToggle');await page.click('#arrange summary');
+ const move=page.getByRole('button',{name:'Move DoorGuard up'});
+ await move.click();await noOverflow();
+ const first=()=>page.locator('#controlStack > :first-child').getAttribute('id');
+ assert.equal(await first(),'doorCard');
+ await page.selectOption('#layoutProfile','2');assert.equal(await first(),'emergencyCard');
+ await page.selectOption('#layoutProfile','1');assert.equal(await first(),'doorCard');
+ await page.reload();await page.waitForSelector('#settingsToggle');assert.equal(await first(),'doorCard');
+ await page.click('#settingsToggle');await page.click('#arrange summary');
+ await page.click('#layoutReset');assert.equal(await first(),'emergencyCard');
  assert.deepEqual(errors,[]);assert.equal(await page.locator('[id]').evaluateAll(els=>els.length),await page.locator('[id]').evaluateAll(els=>new Set(els.map(e=>e.id)).size));
  console.log('PASS sidebar/expanded layouts, actual Normal/Caution/Warning/Critical background colors, clear restores normal and preserves log, adjacent smaller Clear all, room disclosure, no horizontal overflow or browser errors.');
  }finally{await browser.close()}
