@@ -56,7 +56,7 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  header.el('settingsToggle').onclick();assert.equal(header.el('soundEnabled').checked,false);header.el('settingsClose').onclick();assert.equal(header.el('settings').hidden,true);
  const noHost=harness({role:'attendee'});await flush();assert.equal(noHost.el('settingsToggle').hidden,true);noHost.el('settingsToggle').onclick();assert.equal(noHost.el('settings').hidden,true);
  console.log('PASS header settings and release announcements: hidden by default, mutually exclusive, preference retained, Escape, seen marker and host-only settings');
- const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 27');
+ const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 28');
  assert.equal(host.el('soundEnabled').checked,true);assert.match(host.el('soundStatus').textContent,/starts with monitoring/);assert.deepEqual(host.audioCalls,[]);
  assert.equal(host.el('saveEvidence').checked,false);
  assert.equal(host.el('autoRename').checked,true);
@@ -317,5 +317,5 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  console.log('PASS manual selection retained through identity expiry and pilot stop; SDK error code and actual confirmation tested.');
  console.log('PASS chat Caution survives roster polling and clears after review; blocked automation visibly explained.');
  console.log('PASS late mapping with no duplicate alert, cleared/disabled/expired/V1 refusal; automatic spam containment, renamed unique UUID, host/cohost/unknown rejection, partial coverage refusal, preference, evidence opt-in, archive and log across stop, replay refusal');
- console.log('PASS Development 27 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, unassigned co-host direct stream refusal, late arm canceled without SDK start.');
+ console.log('PASS Development 28 UI: secure session arm before RTMS start, same-session heartbeat + stop, new-session token, unassigned co-host direct stream refusal, late arm canceled without SDK start.');
 })().catch(e=>{console.error(e);process.exitCode=1});

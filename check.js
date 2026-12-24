@@ -32,7 +32,7 @@ function tracker(){
      for(const [id,name] of next){
        if(!prev.has(id)){
          const returned=departed.delete(id);
-         newChanges.push({id,time,kind:returned?'return':'join'});
+         newChanges.push({id,time,name,kind:returned?'return':'join'});
          if(returned)back++;
        }else if(name&&prev.get(id)&&prev.get(id)!==name)newChanges.push({id,time,kind:'rename'});
      }
@@ -65,7 +65,7 @@ function tracker(){
      if((kind==='rename'&&n.rename>=rename)||(kind==='return'&&n.return>=returns))disruptions.push({uuid:id.slice(2),kind,at});
    }
    const tier=Math.max(flags.length,people.length?1:0);
-   return {tier,people,flags,back,disruptions};
+   return {tier,people,flags,back,disruptions,burstRows:arrivals>=burst?changes.filter(c=>c.kind!=='rename'):[]};
  };
 }
 
@@ -191,7 +191,9 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('[data-build]').textContent='DEVELOPMENT / 27';
+  document.querySelector('[data-build]').textContent='DEVELOPMENT / 28';
+  const dashboard=window.createShieldDashboard?.({sdk,available:name=>available(name),limit,
+    valid:participantUuid,blocked:()=>!running||emergencyBusy||containmentBusy||containmentPaused||!originalHostRole(currentRole)});
   // Independent vertical stacks: opening an alert/log never delays the next
   // card in the neighboring column. Reparent the same nodes (not copies) at
   // breakpoints, keeping compact focus order and existing disclosure state.
@@ -207,6 +209,7 @@ else {
         el('roomCard').open=next>1;
       }
       layoutWidth=next;
+      if(dashboard)return dashboard.layout(next);
       const primary=el('primaryStack'),controls=el('controlStack'),details=el('detailStack');
       if(next===1){
         primary.append(el('panel'));
@@ -226,7 +229,7 @@ else {
   }
   // Header panels share the same live settings nodes; no duplicate controls.
   const headerPanels=[['settingsToggle','settings','settingsClose'],['announcementToggle','announcements','announcementClose']];
-  const announcementVersion='27',announcementKey='serenity-shield-announcement-seen';
+  const announcementVersion='28',announcementKey='serenity-shield-announcement-seen';
   let releaseSeen=false;
   try{releaseSeen=window.localStorage?.getItem(announcementKey)===announcementVersion;}catch{}
   function updateAnnouncementDot(){
@@ -486,6 +489,7 @@ else {
       setStatus('Awaiting Zoom confirmation for '+live.screenName+'…',false,'awaiting');
       // Native confirmation may remain open beyond our ordinary SDK timeout.
       // Never release the lane before this native request actually settles.
+      dashboard?.hold(live.participantUUID);
       await sdk.putParticipantToWaitingRoom({participantUUID:live.participantUUID});
       accepted=true;job.state='checking';
       if(token!==generation||!running){setStatus('Move requested; monitoring changed. Verify in Zoom.',false,'unverified');return;}
@@ -1105,6 +1109,7 @@ el('chatTest').onclick=()=>{
 };
 
 function reset(title,note,host=false) {
+    dashboard?.reset();
     if(monitorStarted!==null){monitorElapsed+=Math.max(0,Date.now()-monitorStarted);monitorStarted=null;}
     if(!host){monitorElapsed=0;monitorUsed=false;}
     running=false;generation++;pruneContainment();containmentClaims.clear();occupancyEpoch.clear();pausedJob=null;containmentPaused=false;
@@ -1164,6 +1169,7 @@ function reset(title,note,host=false) {
         if(events.length)el('feed').replaceChildren(...events.map(t=>{const li=document.createElement('li');li.textContent=t;return li}));
         keys.forEach(k=>write(k,totals[k]+=delta[k]));
         write('count',next.size);write('liveCount',next.size); el('panel').hidden=false; el('roomCard').hidden=false; el('chat').hidden=false;protectionUI();
+        dashboard?.observe(user,participants,report,next,now);
         roomReport=report;
         for(const signal of report.disruptions)recordCoordination(signal,now);
         const newRosterAlert=queue.update(report,stamp);
@@ -1180,23 +1186,26 @@ function reset(title,note,host=false) {
   lockdown.onclick=async()=>{
    if(emergencyBusy||el('host').hidden||!(originalHostRole(currentRole)||sharedLead&&leadAuthorized))return;
    const token=generation,active=()=>token===generation&&!el('host').hidden&&(originalHostRole(currentRole)||sharedLead&&leadAuthorized);
+   dashboard?.pause('Lockdown · review the waiting room in Zoom.');
    emergencyBusy=true;lockdown.disabled=true;el('emergencyHelp').open=true;write('result','Applying available host controls…');
    try{await emergencyLockdown({sdk,available,active,limit,report:message=>{if(active())write('result',message)}})}
    finally{emergencyBusy=false;lockdown.disabled=el('host').hidden;if(active())result.textContent+=' · Verify in Zoom. No one was removed.'}
   };
   window.addEventListener('pagehide',()=>{
+    dashboard?.reset();
     if(chatEnabled&&!sharedLead&&monitorParticipants.length){running=false;generation++;chatEpoch++;clearTimeout(chatTimer);clearTimeout(timer);clearTimeout(rtmsTimer);return;}
     reset('Monitoring off','Reopen to reconnect.');
   });
   (async()=>{
     try {
-      const config=await limit(sdk.config({version:'0.16',capabilities:['getRunningContext','getUserContext','getMeetingParticipants','getAppContext','getSupportedJsApis','toggleParticipantMediaAudio','toggleParticipantMediaVideo','getWaitingRoomState','setWaitingRoomState','putParticipantToWaitingRoom','getWaitingRoomParticipants','onParticipantChange','startRTMS','stopRTMS','getRTMSStatus']}));
+      const config=await limit(sdk.config({version:'0.16',capabilities:['getRunningContext','getUserContext','getMeetingParticipants','getAppContext','getSupportedJsApis','toggleParticipantMediaAudio','toggleParticipantMediaVideo','getWaitingRoomState','setWaitingRoomState','putParticipantToWaitingRoom','getWaitingRoomParticipants','admitParticipantFromWaitingRoom','onParticipantChange','startRTMS','stopRTMS','getRTMSStatus']}));
       unsupported=new Set(config.unsupportedApis||[]);
       if(config.runningContext!=='inMeeting')return reset('Outside a meeting','Open Serenity Shield in a Zoom meeting.');
       if(!allowed((await limit(sdk.getUserContext())).role))return reset('Host or co-host only','The dashboard is available to hosts and co-hosts.');
       // Events cover quick leave/readmission between three-second roster polls.
       if(typeof sdk.onParticipantChange==='function')try{sdk.onParticipantChange(event=>{
         if(!running)return;
+        for(const p of event?.participants||[])if(p.status==='join'||p.status==='leave')dashboard?.hold(p.participantUUID);
         for(const p of event?.participants||[])if(p.status==='leave'||p.status==='join')invalidatePresence(p.participantUUID);
         if(pruneContainment())renderQueue();
       });}catch{}
