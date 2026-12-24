@@ -48,6 +48,13 @@ async function arm(){
  await arm();ui.hold(b.participantUUID);await tick(11000);
  await arm();user={...host,role:'coHost'};await tick(11000);
  await arm();state=false;await tick(11000);
+ assert.equal(el('waitingCount').textContent,'Off');
+ await arm();rows=[{screenName:'No ID'}];await tick(11000);
+ assert.equal(el('waitingCount').textContent,'1 waiting');
+ assert.equal(el('doorToggle').disabled,true);
+ await arm();rows=null;await tick(11000);
+ assert.equal(el('waitingCount').textContent,'Unavailable');
+ ui.reset();assert.equal(el('waitingCount').textContent,'Checking…');
  await arm();await tick(11000,report);assert.equal(el('whoList').children.length,5);
  await arm();rows.push(person(3),person(4),person(5));await tick(11000);
  await arm();sdk.getUserContext=async()=>{ui.reset();return host};await tick(11000);

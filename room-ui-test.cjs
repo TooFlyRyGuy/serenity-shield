@@ -56,7 +56,7 @@ function harness({role='host',selfId='hostUuid',assigned=false,leadState='host',
  header.el('settingsToggle').onclick();assert.equal(header.el('soundEnabled').checked,false);header.el('settingsClose').onclick();assert.equal(header.el('settings').hidden,true);
  const noHost=harness({role:'attendee'});await flush();assert.equal(noHost.el('settingsToggle').hidden,true);noHost.el('settingsToggle').onclick();assert.equal(noHost.el('settings').hidden,true);
  console.log('PASS header settings and release announcements: hidden by default, mutually exclusive, preference retained, Escape, seen marker and host-only settings');
- const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 28');
+ const host=harness();await flush();assert.equal(host.el('version').textContent,'DEVELOPMENT / 28.1');
  assert.equal(host.el('soundEnabled').checked,true);assert.match(host.el('soundStatus').textContent,/starts with monitoring/);assert.deepEqual(host.audioCalls,[]);
  assert.equal(host.el('saveEvidence').checked,false);
  assert.equal(host.el('autoRename').checked,true);
