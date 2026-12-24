@@ -60,7 +60,84 @@ function cardEditor(el){
     try{localStorage.setItem('shield.layout.slot',profile.value)}catch{}
     layout(size);el('layoutNote').textContent='Using layout '+profile.value;
   };
+  // Pointer events also work in webviews that disable native HTML drag and drop.
+  const visible=()=>order.filter(k=>!el(k).hidden);
+  let menu, drag;
+  function closeMenu(){menu?.remove();menu=null}
+  function updateTarget(){
+    const hit=document.elementFromPoint(drag.x,drag.y);
+    const target=visible().find(k=>k!==drag.key&&el(k).contains(hit));
+    if(target===drag.target)return;
+    if(drag.target)el(drag.target).classList.remove('dropBefore','dropAfter');
+    drag.target=target;
+    if(target)el(target).classList.add(order.indexOf(target)<order.indexOf(drag.key)?'dropBefore':'dropAfter');
+  }
+  function stopDrag(){
+    if(!drag)return;
+    cancelAnimationFrame(drag.frame);
+    el(drag.key).classList.remove('movingCard');
+    if(drag.target)el(drag.target).classList.remove('dropBefore','dropAfter');
+    drag=null;
+  }
+  function scrollEdge(){
+    if(!drag?.moving)return;
+    const dy=drag.y<40?-9:drag.y>window.innerHeight-40?9:0;
+    if(dy){window.scrollBy(0,dy);updateTarget()}
+    drag.frame=requestAnimationFrame(scrollEdge);
+  }
+  function installGrip(k){
+    const card=el(k),head=card.matches('details')?card.querySelector('summary'):k==='panel'?el('overview'):card;
+    const grip=document.createElement('button');
+    grip.type='button';grip.className='cardGrip';
+    grip.title='Drag to reorder or tap to move';
+    grip.setAttribute('aria-label','Reorder '+titles[k]);
+    head.prepend(grip);
+    let skipClick=false;
+    grip.onpointerdown=e=>{
+      if(e.button!==0||!e.isPrimary)return;
+      skipClick=false;stopDrag();
+      drag={key:k,x:e.clientX,y:e.clientY,id:e.pointerId};
+      grip.setPointerCapture(e.pointerId);
+    };
+    grip.onpointermove=e=>{
+      if(!drag||drag.id!==e.pointerId)return;
+      if(!drag.moving&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5)return;
+      drag.x=e.clientX;drag.y=e.clientY;
+      if(!drag.moving){
+        closeMenu();drag.moving=true;skipClick=true;
+        card.classList.add('movingCard');scrollEdge();
+      }
+      updateTarget();
+    };
+    grip.onpointercancel=grip.onlostpointercapture=stopDrag;
+    grip.onpointerup=e=>{
+      if(!drag||drag.id!==e.pointerId)return;
+      const target=drag.target;
+      stopDrag();
+      if(target)move(order.indexOf(k),order.indexOf(target),grip);
+    };
+    grip.onclick=e=>{
+      e.preventDefault();e.stopPropagation();
+      if(skipClick&&e.detail){skipClick=false;return}
+      const open=menu?.previousSibling===grip;
+      closeMenu();if(open)return;
+      menu=document.createElement('span');menu.className='moveMenu';
+      grip.after(menu);
+      for(const d of [-1,1]){
+        const b=document.createElement('button');b.type='button';
+        b.textContent=d<0?'↑ Earlier':'↓ Later';
+        const keys=visible(),dest=keys[keys.indexOf(k)+d];
+        b.disabled=!dest;
+        b.onclick=ev=>{
+          ev.preventDefault();ev.stopPropagation();
+          if(dest&&!el(dest).hidden)move(order.indexOf(k),order.indexOf(dest),grip);
+        };
+        menu.append(b);
+      }
+    };
+  }
   function apply(){
+    closeMenu();stopDrag();
     const list=el('cardOrder');
     list.replaceChildren();
     // Keep the default full-width settings until the user moves them.
@@ -68,6 +145,7 @@ function cardEditor(el){
     const slots=defaults[size-1].flatMap((col,i)=>col.map(()=>i));
     if(!full)slots.unshift(0,0);
     order.forEach((k,i)=>{
+      if(!el(k).querySelector('.cardGrip'))installGrip(k);
       const pos=i-(full?2:0);
       if(pos<0)el('host').insertBefore(el(k),stacks[0]);
       else stacks[slots[pos]].append(el(k));
@@ -95,9 +173,14 @@ function cardEditor(el){
     try{localStorage.setItem(key(),JSON.stringify(order));el('layoutNote').textContent='Saved on this device.'}
     catch{el('layoutNote').textContent='Storage unavailable. Layout applies until you close the app.'}
   }
-  function move(from,to){
+  function move(from,to,grip){
     order.splice(to,0,order.splice(from,1)[0]);
     apply();save();
+    if(grip){
+      grip.focus({preventScroll:true});
+      grip.scrollIntoView({block:'nearest'});
+      return;
+    }
     const buttons=el('cardOrder').children[to].querySelectorAll('button');
     const b=buttons[to<from?0:1];
     (b.disabled?buttons[to<from?1:0]:b).focus();
@@ -129,6 +212,18 @@ function createShieldDashboard({sdk,available,limit,valid,blocked}){
     toggle.disabled=true;
     status.textContent=reason;
   }
+  function showWaiting(value){
+    const count=el('waitingCount'),link=el('waitingLink');
+    const text=typeof value==='number'?value+' waiting':value;
+    if(count.textContent!==text)count.textContent=text;
+    link.className=typeof value==='number'&&value>0?'hasGuests':'';
+    set('doorCount',text);
+  }
+  el('waitingLink').onclick=()=>{
+    el('doorDetails').open=true;
+    const summary=el('doorDetails').querySelector('summary');
+    summary.focus({preventScroll:true});summary.scrollIntoView({block:'center'});
+  };
   function reset(){
     queue=doorQueue();owner='';burst=[];until=0;busy=false;
     pause('Checking waiting room…');
@@ -136,7 +231,7 @@ function createShieldDashboard({sdk,available,limit,valid,blocked}){
     el('who').hidden=true;el('who').open=false;el('showWho').hidden=true;
     el('doorDetails').open=false;
     el('whoList').replaceChildren();el('doorQueue').replaceChildren();
-    set('doorCount','Off');note='';
+    showWaiting('Checking…');note='';
   }
   reset();
   el('showWho').onclick=()=>{
@@ -159,7 +254,7 @@ function createShieldDashboard({sdk,available,limit,valid,blocked}){
     }));
   }
   function render(canArm){
-    set('doorCount',queue.waiting.size+' waiting');
+    showWaiting(queue.waiting.size);
     toggle.disabled=!armed&&(!canArm||!!pending||blocked());
     const text=armed?'Spaced admissions on · '+gap.value+'s gap.':note||(canArm?'Manual entry in Zoom. Only new arrivals can be automated.':'Manual entry only · host access and a clear room required.');
     if(status.textContent!==text)status.textContent=text;
@@ -196,27 +291,34 @@ function createShieldDashboard({sdk,available,limit,valid,blocked}){
     poll(ticket,report).catch(()=>{
       if(ticket!==epoch)return;
       pause('Waiting room unverified · check Zoom before restarting.');
-      set('doorCount','Unavailable');el('doorQueue').replaceChildren();
+      showWaiting('Unavailable');el('doorQueue').replaceChildren();
     }).finally(()=>{if(busy===task)busy=false});
   }
   async function poll(ticket,report){
     const current=()=>ticket===epoch;
     const active=()=>current()&&armed&&!blocked();
-    if(!available('getWaitingRoomState')||!available('getWaitingRoomParticipants')||
-       (await limit(sdk.getWaitingRoomState())).waitingRoom!==true){
+    if(!available('getWaitingRoomParticipants'))throw Error();
+    const enabled=available('getWaitingRoomState')?(await limit(sdk.getWaitingRoomState())).waitingRoom:undefined;
+    if(enabled===false){
       if(!current())return;
       pause('Enable the waiting room in Zoom to review guests.');
-      note='';set('doorCount','Off');el('doorQueue').replaceChildren();return;
+      note='';showWaiting('Off');el('doorQueue').replaceChildren();return;
     }
     if(!current())return;
     const read=async()=>{
       const {participants}=await limit(sdk.getWaitingRoomParticipants());
-      if(!participants.every(p=>valid(p.participantUUID)))throw Error();
+      if(!Array.isArray(participants))throw Error();
+      if(current()&&(!participants.every(p=>valid(p?.participantUUID))||
+         new Set(participants.map(p=>p.participantUUID.toLowerCase())).size!==participants.length)){
+        pause('Count only · review guest identities in Zoom.');
+        showWaiting(participants.length);el('doorQueue').replaceChildren();note='';
+        throw Error();
+      }
       return participants;
     };
     const rows=await read();
     if(!current())return;
-    const canArm=available('admitParticipantFromWaitingRoom')&&valid(owner)&&!blocked()&&!report.burstRows.length&&report.tier<2;
+    const canArm=enabled===true&&available('admitParticipantFromWaitingRoom')&&valid(owner)&&!blocked()&&!report.burstRows.length&&report.tier<2;
     if(!canArm&&armed){pause('Admissions paused · review in Zoom.');return}
 
     const now=Date.now();

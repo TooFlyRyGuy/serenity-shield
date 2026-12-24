@@ -14,7 +14,8 @@ window.zoomSdk={
  getAppContext:async()=>({context:'test-context'}),
  getRTMSStatus:async()=>({rtmsStatus:[{status:streaming?'started':'stopped'}]}),
  startRTMS:async()=>{streaming=true}, stopRTMS:async()=>{streaming=false},
- putParticipantToWaitingRoom:async()=>{},getWaitingRoomParticipants:async()=>({participants:[]})
+ putParticipantToWaitingRoom:async()=>{},getWaitingRoomState:async()=>({waitingRoom:true}),
+ getWaitingRoomParticipants:async()=>({participants:window.waiting||[]})
 };
 `;
 const files={'/dashboard.js':'dashboard.js','/':'index.html','/style.css':'style.css','/check.js':'check.js','/dove.png':'dove.png'};
@@ -126,6 +127,26 @@ async function main(){
  await page.reload();await page.waitForSelector('#settingsToggle');assert.equal(await first(),'doorCard');
  await page.click('#settingsToggle');await page.click('#arrange summary');
  await page.click('#layoutReset');assert.equal(await first(),'emergencyCard');
+ await page.click('#settingsClose');
+ await page.evaluate(()=>window.waiting=[{participantUUID:'10000000-0000-4000-8000-000000000009',screenName:'Waiting Guest'}]);
+ await page.click('#action');
+ await page.waitForFunction(()=>document.querySelector('#waitingCount').textContent==='1 waiting');
+ await page.click('#waitingLink');
+ assert(await page.locator('#doorDetails').evaluate(e=>e.open));
+ assert.match(await page.locator('#doorQueue').innerText(),/Waiting Guest/);
+ await page.evaluate(()=>window.waiting=[]);
+ await page.waitForFunction(()=>document.querySelector('#waitingCount').textContent==='0 waiting');
+ const grip=page.locator('#doorCard .cardGrip');
+ await grip.click();await page.locator('#doorCard .moveMenu button').first().click();
+ assert.equal(await first(),'doorCard');
+ await page.locator('#doorCard').scrollIntoViewIfNeeded();
+ const src=await grip.boundingBox(),dest=await page.locator('#emergencyCard .cardGrip').boundingBox();
+ await page.mouse.move(src.x+12,src.y+12);await page.mouse.down();
+ await page.mouse.move(dest.x+12,dest.y+12,{steps:10});await page.mouse.up();
+ assert.equal(await first(),'emergencyCard','visible handle drag');
+ await page.locator('#roomCard .cardGrip').click();
+ assert(await page.locator('#roomCard .moveMenu').isVisible());
+ await noOverflow();
  assert.deepEqual(errors,[]);assert.equal(await page.locator('[id]').evaluateAll(els=>els.length),await page.locator('[id]').evaluateAll(els=>new Set(els.map(e=>e.id)).size));
  console.log('PASS sidebar/expanded layouts, actual Normal/Caution/Warning/Critical background colors, clear restores normal and preserves log, adjacent smaller Clear all, room disclosure, no horizontal overflow or browser errors.');
  }finally{await browser.close()}

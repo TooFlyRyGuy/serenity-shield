@@ -13,13 +13,13 @@
 <main>
   <header class="brand">
     <div><img src="/dove.png" width="34" height="34" alt=""><span>Serenity Shield</span></div>
-    <span class="brandActions"><small data-build>DEVELOPMENT / 28</small>
+    <span class="brandActions"><small data-build>DEVELOPMENT / 28.1</small>
       <button id="announcementToggle" type="button" class="iconButton" aria-label="App announcements" title="App announcements" aria-controls="announcements" aria-expanded="false"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span id="announcementDot" class="notificationDot" hidden aria-hidden="true"></span></button>
       <button id="settingsToggle" type="button" class="iconButton" hidden aria-label="Settings" title="Settings" aria-controls="settings" aria-expanded="false"><span aria-hidden="true" class="gearGlyph">⚙︎</span></button>
     </span>
     <section id="announcements" class="headerPanel card" hidden aria-label="App announcements">
       <div class="headerPanelTitle"><h2>App announcements</h2><button id="announcementClose" class="iconButton" type="button" aria-label="Close announcements">×</button></div>
-      <article><strong>Build 28 · DoorGuard</strong><p>Review waiting arrivals, see who joined during a burst and arrange your cards in Settings. Automatic entry starts off.</p></article>
+      <article><strong>Build 28.1 · Dashboard</strong><p>Drag the dotted grip on a card, or tap it for move buttons. Select Waiting room in Room status to see the queue.</p></article><article><strong>Build 28 · DoorGuard</strong><p>Review waiting arrivals, see who joined during a burst and arrange your cards in Settings. Automatic entry starts off.</p></article>
       <article><strong>Development 27 — Protection modes</strong><p>Choose Room Only, Privacy, or Enhanced Protection. Audio and flagged-text retention are off by default. Full Protection is reserved for future VideoGuard testing.</p></article><article><strong>Development 26</strong><p>Shared Protection supports multiple invited co-hosts while the host remains active. Live AudioGuard diagnostics show measured level, peak and threshold.</p></article><article><strong>Development 25</strong><p>AudioGuard is selected by default for private testing. Starting the shared pilot still requires participant notice and consent; opt out in Settings before starting.</p></article>
       <article><strong>Development 24</strong><p>Improved repeat detection, longer chat pilot, safer containment after readmission, clearer queue controls, and host-approved co-host Security Lead assignment.</p></article>
       <article><strong>Development 23</strong><p>Experimental AudioGuard level alerts, a meeting security summary, and a developer feedback link. Audio requires opt-in and authorization.</p></article>
@@ -84,6 +84,7 @@
               <div><strong id="alertCount">0</strong><span>Active alerts</span></div>
               <div><strong id="containedCount">0</strong><span title="Verified waiting-room moves by Serenity Shield since opening the app">Contained</span></div>
             </div>
+            <button type="button" id="waitingLink" aria-controls="doorDetails"><span>Waiting room</span><strong id="waitingCount" aria-live="polite">Checking…</strong><span aria-hidden="true">›</span></button>
           </div>
           <button id="showWho" hidden aria-controls="who">Rapid arrivals · Who arrived?</button>
           <div id="alertActions" class="alertActions" hidden><button id="jump" hidden>Review alerts</button><button id="clearAll" hidden aria-label="Clear all alerts, keep incident log">Clear all</button></div>
@@ -136,12 +137,12 @@
           <div id="signals"></div>
           <details id="recentActivity" open><summary>Recent activity</summary><ol id="feed"></ol></details>
         </details>
-      <details id="containmentHistory" class="card secondary"><summary id="historySummary">Containment history</summary>
+      <details id="containmentHistory" class="card secondary"><summary><span id="historySummary">Containment history</span></summary>
         <p id="historyNotice">No containment requests yet.</p>
         <ol id="historyList"></ol>
         <p>To readmit someone, use Zoom’s waiting room. A confirmed move is not proof that a participant is still waiting.</p>
       </details>
-      <details id="incidentLog" class="card secondary" hidden><summary id="logSummary">Incident log</summary><div class="meetingSummary"><h2>Meeting security summary</h2><p id="meetingSummary"></p><p id="summarySeverity"></p><p>Totals since opening this app. Retained alerts exclude practice tests.</p></div><p id="logNotice"></p><ol id="logList"></ol><button id="downloadLog">Download incident log</button><button id="showLog">Copy log</button><textarea id="logExport" rows="8" readonly hidden aria-label="Incident log text"></textarea></details>
+      <details id="incidentLog" class="card secondary" hidden><summary><span id="logSummary">Incident log</span></summary><div class="meetingSummary"><h2>Meeting security summary</h2><p id="meetingSummary"></p><p id="summarySeverity"></p><p>Totals since opening this app. Retained alerts exclude practice tests.</p></div><p id="logNotice"></p><ol id="logList"></ol><button id="downloadLog">Download incident log</button><button id="showLog">Copy log</button><textarea id="logExport" rows="8" readonly hidden aria-label="Incident log text"></textarea></details>
 
       </div>
     </div>

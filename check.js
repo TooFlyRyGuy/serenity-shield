@@ -191,7 +191,7 @@ else {
   const el=id=>document.getElementById(id);
   const write=(id,value)=>el(id).textContent=value;
   const sdk=window.zoomSdk;
-  document.querySelector('[data-build]').textContent='DEVELOPMENT / 28';
+  document.querySelector('[data-build]').textContent='DEVELOPMENT / 28.1';
   const dashboard=window.createShieldDashboard?.({sdk,available:name=>available(name),limit,
     valid:participantUuid,blocked:()=>!running||emergencyBusy||containmentBusy||containmentPaused||!originalHostRole(currentRole)});
   // Independent vertical stacks: opening an alert/log never delays the next
@@ -229,7 +229,7 @@ else {
   }
   // Header panels share the same live settings nodes; no duplicate controls.
   const headerPanels=[['settingsToggle','settings','settingsClose'],['announcementToggle','announcements','announcementClose']];
-  const announcementVersion='28',announcementKey='serenity-shield-announcement-seen';
+  const announcementVersion='28.1',announcementKey='serenity-shield-announcement-seen';
   let releaseSeen=false;
   try{releaseSeen=window.localStorage?.getItem(announcementKey)===announcementVersion;}catch{}
   function updateAnnouncementDot(){
